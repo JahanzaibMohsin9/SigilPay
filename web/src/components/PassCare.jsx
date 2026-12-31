@@ -11,8 +11,8 @@ import {
 import { generateSLHAsync, signSLHAsync } from "../lib/slhAsync.js";
 import { decodeRecoveryCode, encodeRecoveryCode, newRecoveryEntropy, recoverySeed } from "../lib/recovery.js";
 import { computeLinkWalletDigest, computeRotateKeyDigest, computeSetRecoveryDigest } from "../lib/contracts.js";
-import { DEPLOYED, shortAddr, verifyMLDSA65OnChain, verifySLHDSAOnChain } from "../lib/xlayer.js";
-import { LIVE, SendError, loadPass, loadPassById, read, send } from "../lib/live.js";
+import { DEPLOYED, readAddress, shortAddr, verifyMLDSA65OnChain, verifySLHDSAOnChain } from "../lib/xlayer.js";
+import { LIVE, SendError, browserAddress, loadPass, loadPassById, read, send } from "../lib/live.js";
 import { download } from "../lib/download.js";
 import { t } from "../lib/i18n.js";
 import { Button, Field, Hash, SectionHead, Tag, TxNotice, friendlyError, nextPaint } from "./ui.jsx";
@@ -25,6 +25,8 @@ const NOT_DEPLOYED = () =>
 export default function PassCare({ identity, setIdentity, wallet, onConnectWallet, pass, onChanged }) {
   const [busy, setBusy] = useState("");
   const [linkStatus, setLinkStatus] = useState(null);
+  const [pasting, setPasting] = useState(false);
+  const [pasted, setPasted] = useState("");
   const [backup, setBackup] = useState(null);
   const [backupStatus, setBackupStatus] = useState(null);
   const [typed, setTyped] = useState("");
@@ -35,6 +37,10 @@ export default function PassCare({ identity, setIdentity, wallet, onConnectWalle
   const sbtAddress = DEPLOYED.sbtAddress || DEMO_SBT;
   const decoded = decodeRecoveryCode(code);
   const linked = Boolean(pass && wallet && pass.owner === wallet.address);
+  // Without a wallet here, say who holds the pass but don't claim it's linked: after a recovery
+  // the holder can still be an address made from the old key.
+  const heldElsewhere = Boolean(pass && !linked && pass.owner !== browserAddress(identity.fingerprint));
+  const target = readAddress(pasted);
   const hasBackup = Boolean(pass?.recoveryHash);
   const lastGroup = backup?.code.slice(-4) ?? "";
   const confirmed = typed.trim().toUpperCase() === lastGroup;
@@ -59,7 +65,13 @@ export default function PassCare({ identity, setIdentity, wallet, onConnectWalle
       .catch(() => {});
   }, [setIdentity]);
 
-  async function handleLink() {
+  function handlePaste(e) {
+    e.preventDefault();
+    handleLink(target);
+  }
+
+  /** Moves the pass to an address. Only this browser's key signs, so the wallet needn't be here. */
+  async function handleLink(newOwner) {
     setBusy("link");
     setLinkStatus(null);
     await nextPaint();
@@ -71,7 +83,7 @@ export default function PassCare({ identity, setIdentity, wallet, onConnectWalle
         sbtAddress,
         tokenId: current.tokenId,
         mlDsaKeyHash: identity.fingerprint,
-        newOwner: wallet.address,
+        newOwner,
         nonce: current.nonce,
       });
       const { signature, signatureHex } = signMLDSA65(digest, identity.secretKey);
@@ -79,11 +91,13 @@ export default function PassCare({ identity, setIdentity, wallet, onConnectWalle
         await send({
           contract: "sbt",
           call: "linkWallet",
-          args: [wallet.address, identity.publicKeyHex, signatureHex],
+          args: [newOwner, identity.publicKeyHex, signatureHex],
           wallet,
           onHash: (h) => setLinkStatus({ hash: (hash = h) }),
         });
         setLinkStatus({ hash, done: t("Your SigilPass is in your wallet") });
+        setPasting(false);
+        setPasted("");
         onChanged();
       } else {
         const check = await verifyMLDSA65OnChain(identity.publicKey, signature, getBytes(digest));
@@ -223,14 +237,14 @@ export default function PassCare({ identity, setIdentity, wallet, onConnectWalle
               {linked && <Tag tone="green">{t("Linked")}</Tag>}
             </h3>
             <p>
-              {linked
-                ? t("The pass is held by {address}.", { address: shortAddr(wallet.address) })
+              {linked || heldElsewhere
+                ? t("The pass is held by {address}.", { address: shortAddr(pass.owner) })
                 : t("Shows your pass in your own wallet. Your browser key still signs for it.")}
             </p>
             {!linked && (
               <div className="actions">
                 {wallet ? (
-                  <Button variant="primary" icon={Link2} busy={busy === "link"} disabled={!!busy || needsPass} onClick={handleLink}>
+                  <Button variant="primary" icon={Link2} busy={busy === "link"} disabled={!!busy || needsPass} onClick={() => handleLink(wallet.address)}>
                     {busy === "link" ? t("Linking") : t("Link to {wallet}", { wallet: t(wallet.walletName) })}
                   </Button>
                 ) : (
@@ -239,6 +253,39 @@ export default function PassCare({ identity, setIdentity, wallet, onConnectWalle
                   </Button>
                 )}
               </div>
+            )}
+            {!pasting && !needsPass && (
+              <button type="button" className="link" onClick={() => setPasting(true)}>
+                {linked ? t("Move it to another address") : t("On a phone? Paste your wallet's address")}
+              </button>
+            )}
+            {pasting && (
+              <form onSubmit={handlePaste}>
+                <Field
+                  label={t("Your wallet's address")}
+                  hint={t("Copy it from OKX Wallet. Addresses starting with 0x or XKO both work.")}
+                  error={pasted.trim() && !target ? t("That isn't a valid address.") : ""}
+                >
+                  <input
+                    className="input code"
+                    placeholder="0x…"
+                    autoCapitalize="none"
+                    autoComplete="off"
+                    spellCheck="false"
+                    value={pasted}
+                    onChange={(e) => setPasted(e.target.value)}
+                  />
+                </Field>
+                <div className="actions">
+                  <Button type="submit" variant="primary" icon={Link2} busy={busy === "link"} disabled={!!busy || !target}>
+                    {busy === "link" ? t("Linking") : t("Link this address")}
+                  </Button>
+                  <Button disabled={!!busy} onClick={() => setPasting(false)}>
+                    {t("Cancel")}
+                  </Button>
+                </div>
+                <p className="care-note">{t("Wrong address? This browser's key can move the pass again.")}</p>
+              </form>
             )}
             {needsPass && <p className="care-note">{t("Claim a voucher or mint a SigilPass first.")}</p>}
             <TxNotice status={linkStatus} failTitle={t("The wallet wasn't linked")}>

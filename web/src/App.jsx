@@ -3,7 +3,7 @@ import { ChartNoAxesColumn, LayoutDashboard, Megaphone, ShieldCheck, Store, Tick
 import { loadOrCreateBrowserIdentity } from "./lib/pq.js";
 import { applyLang, k, setLang, t } from "./lib/i18n.js";
 import { useLang } from "./lib/useLang.js";
-import { fetchNetworkStatus, connectWallet, shortAddr } from "./lib/xlayer.js";
+import { accountsMoved, chainMoved, connectWallet, fetchNetworkStatus, shortAddr } from "./lib/xlayer.js";
 import { Button, ToastProvider, friendlyError, useToast } from "./components/ui.jsx";
 import LiveSimulator from "./components/LiveSimulator.jsx";
 import ClaimAndSBT from "./components/ClaimAndSBT.jsx";
@@ -78,12 +78,13 @@ function Shell() {
   useEffect(() => {
     const provider = wallet?.provider;
     if (!provider?.on) return undefined;
-    const drop = () => setWallet(null);
-    provider.on("accountsChanged", drop);
-    provider.on("chainChanged", drop);
+    const onAccounts = (accounts) => accountsMoved(accounts, wallet.address) && setWallet(null);
+    const onChain = (chainId) => chainMoved(chainId) && setWallet(null);
+    provider.on("accountsChanged", onAccounts);
+    provider.on("chainChanged", onChain);
     return () => {
-      provider.removeListener?.("accountsChanged", drop);
-      provider.removeListener?.("chainChanged", drop);
+      provider.removeListener?.("accountsChanged", onAccounts);
+      provider.removeListener?.("chainChanged", onChain);
     };
   }, [wallet]);
 

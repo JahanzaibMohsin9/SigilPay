@@ -1,0 +1,169 @@
+import { getAddress, concat } from "ethers";
+
+export const XLAYER_MAINNET = {
+  chainId: 196,
+  chainIdHex: "0xc4",
+  name: "X Layer Mainnet",
+  rpcUrl: import.meta?.env?.VITE_XLAYER_RPC_URL || "https://rpc.xlayer.tech",
+  explorerUrl: "https://www.oklink.com/x-layer",
+  nativeCurrency: { name: "OKB", symbol: "OKB", decimals: 18 },
+};
+
+export const PRECOMPILES = {
+  ML_DSA_65: "0x786C617965720000000000000000000000000100",
+  SLH_DSA_128S: "0x786C617965720000000000000000000000000101",
+};
+
+export const DEPLOYED = {
+  vaultAddress: import.meta?.env?.VITE_SIGIL_VAULT_ADDRESS || "",
+  sbtAddress: import.meta?.env?.VITE_SIGIL_SBT_ADDRESS || "",
+  demoCampaignId: Number(import.meta?.env?.VITE_DEMO_CAMPAIGN_ID || "1"),
+};
+
+/**
+ * Converts a standard 0x EVM address to X Layer's canonical XKO-prefixed format
+ * (matching okx/xlayer-sdk address conversion).
+ */
+export function toXkoAddress(evmAddress) {
+  if (!evmAddress) return "";
+  const normalized = getAddress(evmAddress);
+  return `XKO${normalized.slice(2)}`;
+}
+
+/**
+ * Converts an XKO... or 0x... address to an EIP-55 checksummed 0x address.
+ */
+export function toEvmAddress(input) {
+  if (!input) return "";
+  const trimmed = input.trim();
+  if (/^xko[0-9a-fA-F]{40}$/i.test(trimmed)) {
+    return getAddress(`0x${trimmed.slice(3)}`);
+  }
+  return getAddress(trimmed);
+}
+
+export function shortAddr(addr) {
+  if (!addr || addr.length < 12) return addr || "";
+  return `${addr.slice(0, 6)}...${addr.slice(-4)}`;
+}
+
+export function txExplorerLink(txHash) {
+  return `${XLAYER_MAINNET.explorerUrl}/tx/${txHash}`;
+}
+
+export function addressExplorerLink(address) {
+  return `${XLAYER_MAINNET.explorerUrl}/address/${address}`;
+}
+
+export async function rpcCall(method, params = [], rpcUrl = XLAYER_MAINNET.rpcUrl) {
+  const res = await fetch(rpcUrl, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: Date.now(), method, params }),
+  });
+  const json = await res.json();
+  if (json.error) {
+    throw new Error(json.error.message || `RPC error on ${method}`);
+  }
+  return json.result;
+}
+
+export async function fetchNetworkStatus(rpcUrl = XLAYER_MAINNET.rpcUrl) {
+  const started = performance.now();
+  const [chainHex, blockHex, gasHex] = await Promise.all([
+    rpcCall("eth_chainId", [], rpcUrl),
+    rpcCall("eth_blockNumber", [], rpcUrl),
+    rpcCall("eth_gasPrice", [], rpcUrl),
+  ]);
+  return {
+    chainId: parseInt(chainHex, 16),
+    blockNumber: parseInt(blockHex, 16),
+    gasPriceWei: BigInt(gasHex),
+    latencyMs: Math.round(performance.now() - started),
+  };
+}
+
+/**
+ * Live read-only eth_call against X Layer Mainnet ML-DSA-65 precompile (...0100).
+ * Byte order: pk(1952) || sig(3309) || msg(32) = 5,293 bytes.
+ */
+export async function verifyMLDSA65OnChain(publicKey, signature, digestBytes, rpcUrl = XLAYER_MAINNET.rpcUrl) {
+  const payload = concat([publicKey, signature, digestBytes]);
+  const started = performance.now();
+  const resultHex = await rpcCall(
+    "eth_call",
+    [{ to: PRECOMPILES.ML_DSA_65, data: payload }, "latest"],
+    rpcUrl
+  );
+  const latencyMs = Math.round(performance.now() - started);
+  const valid = resultHex && resultHex !== "0x" && BigInt(resultHex) === 1n;
+  return { valid, raw: resultHex, latencyMs, payloadBytes: (payload.length - 2) / 2 };
+}
+
+/**
+ * Live read-only eth_call against X Layer Mainnet SLH-DSA-SHA2-128s precompile (...0101).
+ * Byte order: pk(32) || msg(32) || sig(7856) = 7,920 bytes.
+ */
+export async function verifySLHDSAOnChain(publicKey, digestBytes, signature, rpcUrl = XLAYER_MAINNET.rpcUrl) {
+  const payload = concat([publicKey, digestBytes, signature]);
+  const started = performance.now();
+  const resultHex = await rpcCall(
+    "eth_call",
+    [{ to: PRECOMPILES.SLH_DSA_128S, data: payload }, "latest"],
+    rpcUrl
+  );
+  const latencyMs = Math.round(performance.now() - started);
+  const valid = resultHex && resultHex !== "0x" && BigInt(resultHex) === 1n;
+  return { valid, raw: resultHex, latencyMs, payloadBytes: (payload.length - 2) / 2 };
+}
+
+/**
+ * Connects OKX Wallet (prioritized) or standard EIP-1193 wallet and switches to X Layer Mainnet (196).
+ */
+export async function connectWallet() {
+  const provider =
+    typeof window !== "undefined" ? window.okxwallet || window.ethereum : null;
+  if (!provider) {
+    throw new Error("No EVM wallet detected. Install OKX Wallet or use SigilPay's instant browser PQ mode.");
+  }
+  const walletName = window.okxwallet ? "OKX Wallet" : "Browser Wallet";
+  const accounts = await provider.request({ method: "eth_requestAccounts" });
+  if (!accounts || accounts.length === 0) {
+    throw new Error("Wallet connection rejected.");
+  }
+
+  const currentChain = await provider.request({ method: "eth_chainId" });
+  if (currentChain?.toLowerCase() !== XLAYER_MAINNET.chainIdHex) {
+    try {
+      await provider.request({
+        method: "wallet_switchEthereumChain",
+        params: [{ chainId: XLAYER_MAINNET.chainIdHex }],
+      });
+    } catch (switchErr) {
+      if (switchErr?.code === 4902) {
+        await provider.request({
+          method: "wallet_addEthereumChain",
+          params: [
+            {
+              chainId: XLAYER_MAINNET.chainIdHex,
+              chainName: XLAYER_MAINNET.name,
+              rpcUrls: [XLAYER_MAINNET.rpcUrl],
+              nativeCurrency: XLAYER_MAINNET.nativeCurrency,
+              blockExplorerUrls: [XLAYER_MAINNET.explorerUrl],
+            },
+          ],
+        });
+      } else {
+        throw switchErr;
+      }
+    }
+  }
+
+  const evmAddress = getAddress(accounts[0]);
+  return {
+    provider,
+    walletName,
+    address: evmAddress,
+    xkoAddress: toXkoAddress(evmAddress),
+  };
+}

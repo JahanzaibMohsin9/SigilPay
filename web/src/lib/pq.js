@@ -137,6 +137,52 @@ export function rotateBrowserIdentity() {
   return { ...fresh, createdAt };
 }
 
+const PENDING_KEY = "sigilpay.pq.pending.v1";
+
+/**
+ * Makes a replacement key for a pass and stores it before anything is sent, so closing the page
+ * halfway through a key rotation can't lose it. `commitPendingIdentity` makes it the browser's key.
+ */
+export function createPendingIdentity() {
+  // An earlier try may still land, so keep using its key instead of throwing it away.
+  const earlier = readPending();
+  if (earlier) return earlier;
+  const fresh = { ...generateMLDSA65(), createdAt: Date.now() };
+  localStorage.setItem(
+    PENDING_KEY,
+    JSON.stringify({ publicKeyHex: fresh.publicKeyHex, secretKeyHex: fresh.secretKeyHex, createdAt: fresh.createdAt })
+  );
+  return fresh;
+}
+
+function readPending() {
+  try {
+    const { publicKeyHex, secretKeyHex, createdAt } = JSON.parse(localStorage.getItem(PENDING_KEY));
+    const publicKey = getBytes(publicKeyHex);
+    return {
+      scheme: "ML-DSA-65",
+      standard: "NIST FIPS 204",
+      publicKey,
+      secretKey: getBytes(secretKeyHex),
+      publicKeyHex,
+      secretKeyHex,
+      fingerprint: keyFingerprint(publicKey),
+      createdAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export const pendingFingerprint = () => readPending()?.fingerprint || "";
+
+export function commitPendingIdentity() {
+  const raw = localStorage.getItem(PENDING_KEY);
+  if (raw) localStorage.setItem(STORAGE_KEY, raw);
+  localStorage.removeItem(PENDING_KEY);
+  return loadOrCreateBrowserIdentity();
+}
+
 export function exportIdentityBackup(identity) {
   return JSON.stringify(
     {

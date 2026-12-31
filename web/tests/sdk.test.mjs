@@ -146,6 +146,8 @@ test("SigilPass onchain SVG mirror and URL claim link parser work cleanly", () =
   assert.ok(svg.includes("Verified transactions: 4<"));
 
   const parsed = parseClaimUrlParams("?tab=claim&campaign=3&code=XLAYERPQ");
+  // New links keep the code behind the #, so it never reaches a server.
+  assert.deepEqual(parseClaimUrlParams("?tab=claim", "#campaign=3&code=XLAYERPQ"), parsed);
   assert.equal(parsed.tab, "claim");
   assert.equal(parsed.campaign, "3");
   assert.equal(parsed.code, "XLAYERPQ");

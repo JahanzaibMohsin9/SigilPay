@@ -11,6 +11,7 @@ import { useLive } from "../lib/useLive.js";
 import { download } from "../lib/download.js";
 import { getLang, t } from "../lib/i18n.js";
 import PassCare from "./PassCare.jsx";
+import QuickSpend from "./QuickSpend.jsx";
 import SpendingPasses from "./SpendingPasses.jsx";
 import {
   Button,
@@ -25,6 +26,7 @@ import {
   Voucher,
   friendlyError,
   nextPaint,
+  pause,
   shortHash,
   useToast,
 } from "./ui.jsx";
@@ -49,6 +51,7 @@ export default function ClaimAndSBT({ identity, setIdentity, wallet, onConnectWa
   const [demoCount, setDemoCount] = useState(1);
   const [confirmRotate, setConfirmRotate] = useState(false);
   const [busy, setBusy] = useState("");
+  const [counted, setCounted] = useState(0);
   const fileInputRef = useRef(null);
 
   const id = campaignId.trim();
@@ -85,6 +88,22 @@ export default function ClaimAndSBT({ identity, setIdentity, wallet, onConnectWa
   function reload() {
     pool.reload();
     mine.reload();
+  }
+
+  /** After a payment, waits for the pass to show it. A node can be a block or two behind. */
+  async function handlePaid() {
+    const before = pass?.txCount;
+    pool.reload();
+    for (let i = 0; i < 6; i++) {
+      const after = (await mine.reload())?.pass?.txCount;
+      if (before === undefined || after === undefined) return null;
+      if (after > before) {
+        setCounted(after);
+        return { before, after };
+      }
+      await pause(1200);
+    }
+    return null;
   }
 
   function resetProofs() {
@@ -284,6 +303,19 @@ export default function ClaimAndSBT({ identity, setIdentity, wallet, onConnectWa
             </div>
           </form>
 
+          <TxNotice status={claimStatus} failTitle={t("The claim didn't go through")}>
+            {claimStatus?.note && <p>{claimStatus.note}</p>}
+          </TxNotice>
+          {held && campaign?.openMerchants && id === String(DEPLOYED.demoCampaignId) && (
+            <QuickSpend
+              key={voucherId}
+              identity={identity}
+              campaign={campaign}
+              voucher={voucher}
+              onPaid={handlePaid}
+            />
+          )}
+
           <div className={`claim-voucher ${held ? "" : "is-draft"}`}>
             <Voucher
               kind={campaign?.title || t("Campaign voucher")}
@@ -300,9 +332,6 @@ export default function ClaimAndSBT({ identity, setIdentity, wallet, onConnectWa
               stamp={held && <Stamp>{t("Verified")}</Stamp>}
             />
           </div>
-          <TxNotice status={claimStatus} failTitle={t("The claim didn't go through")}>
-            {claimStatus?.note && <p>{claimStatus.note}</p>}
-          </TxNotice>
           {campaign?.frozen && !claimStatus && (
             <Notice tone="bad" title={t("This campaign is frozen")}>
               {t("Its cold guardians have stopped claims and payments.")}
@@ -316,7 +345,8 @@ export default function ClaimAndSBT({ identity, setIdentity, wallet, onConnectWa
             {t("An ID tied to your key. It can't be sold or transferred, and the artwork is stored onchain.")}
           </p>
           <img
-            className="pass-art"
+            key={counted}
+            className={`pass-art ${counted ? "pass-counted" : ""}`}
             src={`data:image/svg+xml;utf8,${encodeURIComponent(svgMarkup)}`}
             alt={t("SigilPass for key {key}", { key: shortHash(fingerprint) })}
           />

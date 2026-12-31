@@ -31,6 +31,7 @@ const RELAYED = new Set([
 const ERC20_ABI = [
   "function symbol() view returns (string)",
   "function decimals() view returns (uint8)",
+  "function balanceOf(address owner) view returns (uint256)",
   "function allowance(address owner, address spender) view returns (uint256)",
   "function approve(address spender, uint256 amount) returns (bool)",
 ];
@@ -39,8 +40,9 @@ const interfaces = { vault: new Interface(SIGIL_VAULT_ABI), sbt: new Interface(S
 const addresses = { vault: DEPLOYED.vaultAddress, sbt: DEPLOYED.sbtAddress };
 
 let provider;
-function rpc() {
-  provider ??= new JsonRpcProvider(XLAYER_MAINNET.rpcUrl, XLAYER_MAINNET.chainId, { staticNetwork: true });
+export function rpc() {
+  // X Layer's RPC refuses larger batches.
+  provider ??= new JsonRpcProvider(XLAYER_MAINNET.rpcUrl, XLAYER_MAINNET.chainId, { staticNetwork: true, batchMaxCount: 10 });
   return provider;
 }
 
@@ -188,22 +190,45 @@ export async function assetInfo(asset) {
   if (!assetCache.has(asset)) {
     const token = new Contract(asset, ERC20_ABI, rpc());
     const [symbol, decimals] = await Promise.all([token.symbol(), token.decimals()]);
-    assetCache.set(asset, { symbol, decimals: Number(decimals) });
+    // Anyone can name a token anything, so keep it short and drop invisible characters.
+    const name = symbol.replace(/[\p{C}\p{Z}]/gu, "").slice(0, 16) || "TOKEN";
+    assetCache.set(asset, { symbol: name, decimals: Number(decimals) });
   }
   return assetCache.get(asset);
+}
+
+/**
+ * What a creator needs to know about a token before funding a campaign with it. The balance and
+ * allowance are only read when there's a wallet to read them for.
+ */
+export async function loadToken(asset, owner) {
+  if ((await rpc().getCode(asset)) === "0x") throw new SendError("", t("There's no token at that address on X Layer."));
+  const token = new Contract(asset, ERC20_ABI, rpc());
+  let info;
+  try {
+    info = await assetInfo(asset);
+  } catch {
+    throw new SendError("", t("That contract doesn't work like an ERC-20 token."));
+  }
+  if (!owner) return { asset, ...info };
+  const [balance, allowance] = await Promise.all([token.balanceOf(owner), token.allowance(owner, addresses.vault)]);
+  return { asset, ...info, balance, allowance };
 }
 
 /** Lets the vault collect `amount` of a token from the wallet, if it can't already. */
 export async function approveToken(asset, amount, wallet) {
   const signer = await new BrowserProvider(wallet.provider, XLAYER_MAINNET.chainId).getSigner(wallet.address);
   const token = new Contract(asset, ERC20_ABI, signer);
-  if ((await token.allowance(wallet.address, addresses.vault)) >= amount) return;
+  const allowed = () => token.allowance(wallet.address, addresses.vault);
+  if ((await allowed()) >= amount) return;
   try {
     const tx = await token.approve(addresses.vault, amount);
     await rpc().waitForTransaction(tx.hash, 1, 90_000);
   } catch (err) {
     throw explain(err);
   }
+  // Wallets let people lower the amount before they sign.
+  if ((await allowed()) < amount) throw new SendError("", t("You approved less than the campaign needs. Approve the full amount."));
 }
 
 export async function loadCampaign(campaignId) {
@@ -251,7 +276,7 @@ export async function loadVoucher(campaignId, fingerprint) {
 }
 
 // These match the names the contract draws on the card, so they stay in English.
-const TIERS = ["Citizen", "Verified merchant", "Guardian"];
+export const TIERS = ["Citizen", "Verified merchant", "Guardian"];
 
 /** The SigilPass bound to a key, or null if it has none. */
 export async function loadPass(fingerprint) {

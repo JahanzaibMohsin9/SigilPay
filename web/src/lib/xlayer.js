@@ -25,6 +25,8 @@ export const DEPLOYED = {
   vaultAddress: import.meta.env?.VITE_SIGIL_VAULT_ADDRESS || "",
   sbtAddress: import.meta.env?.VITE_SIGIL_SBT_ADDRESS || "",
   demoCampaignId: Number(import.meta.env?.VITE_DEMO_CAMPAIGN_ID || "1"),
+  /** Takes the one-click payments on the claim page. The campaign's guardians approved it. */
+  demoShop: "0x86D9F5293ac9B024C9b127D7d622CB44A2cf62BC",
 };
 
 /**

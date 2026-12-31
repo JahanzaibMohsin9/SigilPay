@@ -924,7 +924,8 @@ select.input {
 }
 
 .pulse-label,
-.pulse a {
+.pulse a,
+.pulse button {
   display: inline-flex;
   align-items: center;
   white-space: nowrap;
@@ -979,14 +980,31 @@ select.input {
   color: #c3d3ca;
 }
 
-.pulse a {
-  gap: 4px;
+.pulse-links {
+  display: flex;
+  gap: 22px;
   margin-left: auto;
-  color: #c3d3ca;
 }
 
-.pulse a:hover {
+.pulse a,
+.pulse button {
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #c3d3ca;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.pulse button {
   color: #fff;
+  font-weight: 600;
+}
+
+.pulse a:hover,
+.pulse button:hover {
+  color: #7fd8a8;
 }
 
 @keyframes pulse-ring {
@@ -2740,7 +2758,7 @@ tfoot td {
   }
 }
 
-@media (max-width: 1080px) {
+@media (max-width: 1160px) {
   .pulse a {
     display: none;
   }
@@ -2749,11 +2767,17 @@ tfoot td {
 @media (max-width: 760px) {
   .pulse-inner {
     display: grid;
+    grid-template-columns: 1fr auto;
     padding-block: 12px;
+  }
+
+  .pulse-links {
+    grid-area: 1 / 2;
   }
 
   .pulse dl {
     display: grid;
+    grid-column: 1 / -1;
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 12px;
   }
@@ -2770,5 +2794,333 @@ tfoot td {
   .pulse dt {
     font-size: 0.75rem;
     line-height: 1.3;
+  }
+}
+
+/* Recent passes and payments */
+#wall {
+  scroll-margin-top: calc(var(--bar) + 20px);
+}
+
+.wall-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(240px, 300px);
+  align-items: start;
+  gap: 28px 32px;
+}
+
+.wall {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(158px, 1fr));
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wall li {
+  min-height: 262px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: linear-gradient(var(--field) 0 84px, var(--paper) 84px);
+  overflow: hidden;
+}
+
+.wall .wall-blue {
+  background: linear-gradient(var(--blue-wash) 0 84px, var(--paper) 84px);
+}
+
+.wall li > a {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  height: 100%;
+  padding: 16px 12px 14px;
+  color: var(--ink);
+  text-align: center;
+  text-decoration: none;
+}
+
+.wall .sigil {
+  margin-bottom: 6px;
+}
+
+.wall-number {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 1.125rem;
+  font-stretch: 112%;
+}
+
+.wall .hash {
+  color: var(--ink-2);
+  font-size: 0.8125rem;
+}
+
+.wall-facts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0 12px;
+  color: var(--ink-2);
+  font-size: 0.8438rem;
+}
+
+.wall-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-top: 4px;
+  color: var(--green-dark);
+  font-size: 0.8438rem;
+  font-weight: 600;
+}
+
+.wall li > a:hover .wall-link {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.wall .wall-yours {
+  border: 1.5px dashed var(--green);
+  background: none;
+}
+
+.wall-yours button {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 100%;
+  padding: 16px;
+  border: 0;
+  background: none;
+  color: var(--green-dark);
+}
+
+.wall-yours button:hover {
+  background: var(--green-wash);
+}
+
+.wall-yours strong {
+  font-size: 1.125rem;
+  font-stretch: 112%;
+}
+
+.wall-yours span {
+  max-width: 11em;
+  color: var(--ink-2);
+  font-size: 0.875rem;
+  line-height: 1.35;
+}
+
+.wall .wall-empty {
+  background: #e6ece8;
+}
+
+.feed h3 {
+  margin-bottom: 4px;
+}
+
+.feed ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.feed li {
+  display: grid;
+  gap: 2px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+
+.feed li:first-child {
+  border-top: 0;
+}
+
+.feed a {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.feed .feed-paid a {
+  color: var(--green-dark);
+}
+
+.feed time,
+.feed > p {
+  color: var(--ink-2);
+  font-size: 0.8438rem;
+}
+
+.feed > p {
+  margin-top: 8px;
+}
+
+/* One-click payment after a claim */
+.quick-spend {
+  display: grid;
+  gap: 12px;
+  padding: 18px;
+  border-radius: var(--r-md);
+  background: var(--green-wash);
+}
+
+.quick-spend > * {
+  margin: 0;
+}
+
+.quick-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.quick-spend .tag {
+  background: var(--paper);
+}
+
+.quick-spend .notice {
+  background: var(--paper);
+}
+
+.fee-split {
+  display: flex;
+  gap: 3px;
+  height: 12px;
+}
+
+.fee-split i {
+  border-radius: 3px;
+  background: var(--green);
+}
+
+.fee-split i:first-child {
+  flex: 1;
+}
+
+.fee-split i:last-child {
+  flex: 0 0 max(4px, 0.5%);
+  background: var(--ink);
+}
+
+.fee-parts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 32px;
+}
+
+.fee-parts dt,
+.token-card dt {
+  color: var(--ink-2);
+  font-size: 0.8438rem;
+}
+
+.fee-parts dd,
+.token-card dd {
+  margin: 0;
+  font-weight: 680;
+  font-variant-numeric: tabular-nums;
+}
+
+.pass-counted {
+  border-radius: 3.4% / 5.5%;
+  animation: pass-counted 1.8s ease-out;
+}
+
+@keyframes pass-counted {
+  from {
+    box-shadow: 0 0 0 0 rgb(11 107 74 / 55%);
+  }
+
+  to {
+    box-shadow: 0 0 0 16px rgb(11 107 74 / 0%);
+  }
+}
+
+/* Token details and the anti-dump preset in the studio */
+.preset {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 14px;
+  padding: 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+}
+
+.preset-on {
+  border-color: var(--green);
+  background: var(--green-wash);
+}
+
+.preset svg {
+  color: var(--green);
+}
+
+.preset .btn svg {
+  color: inherit;
+}
+
+.preset p,
+.preset ol {
+  margin: 6px 0 0;
+  color: var(--ink-2);
+  font-size: 0.9375rem;
+  line-height: 1.45;
+}
+
+.preset ol {
+  padding-left: 1.2em;
+  list-style: decimal;
+}
+
+.preset .btn {
+  margin-top: 12px;
+}
+
+.token-card {
+  padding: 14px 16px;
+  border-radius: var(--r-md);
+  background: var(--ground);
+}
+
+.token-card dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 32px;
+}
+
+.token-card p {
+  margin: 0;
+  font-size: 0.9375rem;
+}
+
+.token-card dl + p,
+.token-card p + p {
+  margin-top: 10px;
+}
+
+.token-card .is-bad {
+  color: #9c2314;
+}
+
+.token-card .token-warning {
+  color: var(--ink-2);
+}
+
+@media (max-width: 860px) {
+  .wall-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 480px) {
+  .wall {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
   }
 }

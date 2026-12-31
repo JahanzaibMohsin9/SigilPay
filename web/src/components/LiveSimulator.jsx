@@ -8,6 +8,7 @@ import { computeCommercialFeeSplit, computeProRataRefunds } from "../lib/merkle.
 import { wavePaths } from "../lib/sigil.js";
 import { k, t } from "../lib/i18n.js";
 import OnchainPulse from "./OnchainPulse.jsx";
+import PassWall from "./PassWall.jsx";
 import {
   Button,
   Notice,
@@ -268,7 +269,7 @@ export default function LiveSimulator({ identity, onNavigate }) {
 
   return (
     <>
-      <OnchainPulse />
+      <OnchainPulse onShowWall={() => document.getElementById("wall")?.scrollIntoView()} />
       <section className="hero">
         <Waves />
         <div className="hero-inner">
@@ -347,6 +348,7 @@ export default function LiveSimulator({ identity, onNavigate }) {
       </section>
 
       <div className="page">
+        <PassWall fingerprint={identity.fingerprint} onClaim={() => onNavigate("claim")} />
         <section ref={demoRef} className="section demo">
           <SectionHead
             title={t("One pool, start to finish")}

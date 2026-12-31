@@ -29,6 +29,7 @@ export const SIGIL_VAULT_ABI = [
   "function nullifierUsed(uint256 campaignId, bytes32 nullifier) view returns (bool)",
   "function refundExpired(uint256 campaignId)",
   "event CampaignCreated(uint256 indexed campaignId, address indexed creator, address indexed asset, uint256 voucherAmount, uint256 initialFunding, uint64 expiresAt, bytes32 merkleRoot, string title)",
+  "event VoucherRedeemed(uint256 indexed campaignId, bytes32 indexed voucherId, address indexed merchant, bytes32 billId, uint256 grossAmount, uint256 merchantNet, uint256 protocolFee, bool viaSpendingPass)",
   "error Reentrancy()",
   "error InvalidFee()",
   "error ZeroAddress()",
@@ -65,6 +66,7 @@ export const SIGIL_VAULT_ABI = [
 ];
 
 export const SIGIL_SBT_ABI = [
+  "event PassMinted(uint256 indexed tokenId, address indexed owner, bytes32 indexed mlDsaKeyHash, uint8 tier)",
   "function name() view returns (string)",
   "function symbol() view returns (string)",
   "function totalSupply() view returns (uint256)",

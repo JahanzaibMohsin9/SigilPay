@@ -83,7 +83,35 @@ Every campaign enforces one public accounting invariant at every block:
 
 <!-- mainnet:start -->
 
-The contracts aren't on mainnet yet. Until they are, the live site runs as a demo: signatures are checked by X Layer Mainnet, and nothing is sent. Addresses, transactions and measured gas appear here after the proof run below.
+| Contract | Address |
+| --- | --- |
+| SigilVault | [`0x6D3D077c3088200143606819Ef31456D16B0061D`](https://www.oklink.com/x-layer/address/0x6D3D077c3088200143606819Ef31456D16B0061D) |
+| SigilPassSBT | [`0xd84C4619041FDa3ec7A57699d2D9e50dAC45CB53`](https://www.oklink.com/x-layer/address/0xd84C4619041FDa3ec7A57699d2D9e50dAC45CB53) |
+
+Campaign No. 1 is open to everyone. The access code is `XLAYERPQ`.
+
+Gas measured on X Layer Mainnet, with the transaction that used it:
+
+| Action | Gas | Transaction |
+| --- | ---: | --- |
+| Create and fund the public campaign | 448,198 | [0x0aa55780…](https://www.oklink.com/x-layer/tx/0x0aa557802d75ff81e5318a40f4ce1783befdd89fb30c21065c6d69dfd05e19c3) |
+| Claim with ML-DSA-65 and mint a SigilPass | 475,555 | [0x2339b65d…](https://www.oklink.com/x-layer/tx/0x2339b65d6b9fc2dd1c54c73746767c2e057dd4b6fe01e2d39c9de29840242cf8) |
+| Pay a shop, 99.50% net and 0.50% fee | 283,984 | [0x8f92386a…](https://www.oklink.com/x-layer/tx/0x8f92386abfa9600cc2e84fb1ed5d56804cc700b8acd335514deed6e207d2127b) |
+| Settle two offline bills together | 454,870 | [0x960390d2…](https://www.oklink.com/x-layer/tx/0x960390d28880da7c221578dc26fe690efdfed36a70a6f0d13df53f77ebb57bc9) |
+| Grant a limited spending pass | 265,098 | [0xcac5da68…](https://www.oklink.com/x-layer/tx/0xcac5da685cfa6224b355df140166b4bcfd00fbdbf5fbc875dde9400d04caaf5c) |
+| Spend with the pass | 257,453 | [0xe83a3ac0…](https://www.oklink.com/x-layer/tx/0xe83a3ac09cdf5c71d08d593380c79816f99a4e815a25e5d20fa45bd159655816) |
+| Cancel the pass | 234,370 | [0xaad170c0…](https://www.oklink.com/x-layer/tx/0xaad170c05d6910956e38594f3741d1691cbfb97be066151343f035ef8c6154ee) |
+| Approve a shop, 2 of 3 ML-DSA-65 | 444,970 | [0x1aa04e85…](https://www.oklink.com/x-layer/tx/0x1aa04e85b9596715d5e6c596daf4bd81cde9b253b046123a3cced04f1d4ca619) |
+| Freeze, 2 of 3 SLH-DSA | 654,840 | [0xbc9093cb…](https://www.oklink.com/x-layer/tx/0xbc9093cb01ff819d69e581408208f3dd7eea23edb720475db39e07a0ebf60300) |
+| Reopen, 2 of 3 SLH-DSA | 654,180 | [0x6b254d01…](https://www.oklink.com/x-layer/tx/0x6b254d0182fef7e08f0ab003aa5e71d18e35aa085a7a8c9e55becd3e738d07cd) |
+| Move the SigilPass to a wallet | 233,510 | [0x7a1bc692…](https://www.oklink.com/x-layer/tx/0x7a1bc692ba9ced4ccd747abca1b9df211d0399d7069d45cb5ffe54d4a5647eee) |
+| Turn on a paper backup | 233,300 | [0x41a828cf…](https://www.oklink.com/x-layer/tx/0x41a828cf34e1b35df052548db3e49f8dce253856d737ffd09ae60852c90eef8e) |
+| Recover the pass with SLH-DSA | 548,810 | [0x6c2ee24f…](https://www.oklink.com/x-layer/tx/0x6c2ee24f7cbe3851555984984e2b23a9c4b250fec72e70f440aee4c879acff8a) |
+| Create a campaign that ends in 120 seconds | 402,863 | [0x077f624e…](https://www.oklink.com/x-layer/tx/0x077f624ee8347f7e2c65268db02eea75419727452248e923a7d815647f97acc1) |
+| Sponsor 2 adds to the pool | 93,224 | [0xb188f3c3…](https://www.oklink.com/x-layer/tx/0xb188f3c30c58755d7e6b3f65565756197ab537dbf6017f550b2e3f48ede6a604) |
+| Sponsor 3 adds to the pool | 93,224 | [0x5f2ebb9d…](https://www.oklink.com/x-layer/tx/0x5f2ebb9d5ea0126e3daab3b64be3426dc0bb0b703ad20f024986625a3aa86a93) |
+| One voucher is claimed before it ends | 457,849 | [0xf9efa52f…](https://www.oklink.com/x-layer/tx/0xf9efa52fb164a2864dff59564d355695b4e5f3b798ce2a646deddcb0960289d8) |
+| Return unclaimed money to three sponsors | 105,469 | [0x5b1568fb…](https://www.oklink.com/x-layer/tx/0x5b1568fb0a577fcf709e7ec80e56553e7841483f1f8b0a908ef8a6514428d841) |
 
 <!-- mainnet:end -->
 

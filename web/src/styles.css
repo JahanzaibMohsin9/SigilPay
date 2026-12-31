@@ -2464,7 +2464,10 @@ tfoot td {
     right: 0;
   }
 
-  .care,
+  .care {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   .mine li {
     grid-template-columns: minmax(0, 1fr) auto;
   }
@@ -2963,6 +2966,7 @@ tfoot td {
 /* One-click payment after a claim */
 .quick-spend {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   padding: 18px;
   border-radius: var(--r-md);
@@ -2971,6 +2975,11 @@ tfoot td {
 
 .quick-spend > * {
   margin: 0;
+}
+
+.quick-spend .btn {
+  padding: 8px 14px;
+  white-space: normal;
 }
 
 .quick-head {

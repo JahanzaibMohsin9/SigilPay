@@ -12,6 +12,7 @@ import { download } from "../lib/download.js";
 import { getLang, t } from "../lib/i18n.js";
 import PassCare from "./PassCare.jsx";
 import QuickSpend from "./QuickSpend.jsx";
+import ShareDrop from "./ShareDrop.jsx";
 import SpendingPasses from "./SpendingPasses.jsx";
 import {
   Button,
@@ -315,6 +316,7 @@ export default function ClaimAndSBT({ identity, setIdentity, wallet, onConnectWa
               onPaid={handlePaid}
             />
           )}
+          {held && campaign && id === String(DEPLOYED.demoCampaignId) && LIVE && <ShareDrop campaign={campaign} />}
 
           <div className={`claim-voucher ${held ? "" : "is-draft"}`}>
             <Voucher

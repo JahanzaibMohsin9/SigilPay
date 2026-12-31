@@ -3124,3 +3124,15 @@ tfoot td {
     gap: 10px;
   }
 }
+
+.share-drop {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 18px;
+}
+
+.share-drop > * {
+  margin: 0 !important;
+}

@@ -33,7 +33,30 @@ c.totalFunded == c.unclaimedBalance
 - **Offline QR Checkout:** A customer's phone signs a domain-separated `SIGIL_REDEEM_V1` bill digest with ML-DSA-65 offline. The merchant till verifies the signature locally via `@noble/post-quantum` and queues bills for 1-click `batchRedeemVouchers()` settlement once connectivity returns.
 - **Bounded Spending Passes:** Voucher holders delegate capped sub-keys (`merchantLimit`, `maxAmount`, `maxUses`, `expiresAt`) revocable in one ML-DSA-65 signature.
 
-## 4. Threat Model & Prototype Boundaries
+## 4. Linking and Recovering a SigilPass
+
+A SigilPass belongs to an ML-DSA-65 key, not to an address. Each of these actions signs the pass number, the contract, the chain and a nonce that only goes up:
+
+| Action | Signed by | Effect |
+| --- | --- | --- |
+| `linkWallet` | The pass's ML-DSA-65 key | Moves the pass to a wallet. It stays soulbound, so it can't be sold or sent from there |
+| `setRecoveryKey` | The pass's ML-DSA-65 key | Stores the fingerprint of an SLH-DSA key. It can be set once, so a stolen ML-DSA-65 key can't replace it |
+| `rotateKeyWithSLHDSA` | The SLH-DSA key and the new ML-DSA-65 key | Gives the pass a new key and retires the old one for good |
+
+The web app turns the SLH-DSA key into a paper code of twelve groups of four characters. It holds 192 bits of randomness, the pass number and a checksum. The code is shown once and never stored. Recovery moves the pass, not vouchers: those stay with the key that claimed them.
+
+## 5. Gas Relayer
+
+`web/api/relay.js` pays gas for people without a wallet. Every call it sends is already signed by the user, so it can delay a request but can't change one.
+
+- It sends only `claimVoucher`, `redeemVoucher`, `batchRedeemVouchers`, `mintWithProof`, `linkWallet` and `rotateKeyWithSLHDSA`, and only to the two SigilPay contracts. It decodes each call and refuses anything that doesn't encode back to the same bytes.
+- It checks every post-quantum signature itself and simulates the call before spending gas.
+- It limits requests per IP address, per key and per day, and caps gas and gas price. It stops when its balance runs low.
+- Without a KV store, each server instance counts its own limits. Set `KV_REST_API_URL` and `KV_REST_API_TOKEN` to share them. Either way, the most it can lose is the small balance it holds.
+
+Paper backups, spending passes, guardian actions, new campaigns and refunds need a connected wallet with a little OKB.
+
+## 6. Threat Model & Prototype Boundaries
 
 | Threat | Mitigation |
 | --- | --- |
@@ -41,5 +64,9 @@ c.totalFunded == c.unclaimedBalance
 | Hypothetical lattice cryptanalysis breakthrough | 2-of-3 SLH-DSA-SHA2-128s cold guardians can freeze any campaign and rotate ML-DSA keys using pure hash-based cryptography |
 | Double-claim or replay across chains/contracts | Domain-separated digests bind `block.chainid`, `address(this)`, `campaignId`, `round`, `nonce`, and `billId` |
 | Unauthorized merchant redemption (voucher misuse) | Enforceable per-campaign merchant allowlist (`MerchantNotApproved()`) |
+| Lost or stolen SigilPass key | An SLH-DSA paper backup moves the pass to a new key and retires the old one |
+| Private claim code leaking through server logs | Codes sit behind the `#` in the link, which browsers never send to a server |
+| Relayer drained or misused | Six allowed calls, local signature checks, rate and gas limits, and a separate wallet with a small balance |
+| Lost guardian keys | Keys are saved only to a file the campaign owner downloads. Without that file, nobody can freeze or manage the campaign |
 | Offline double-spend before settlement | Offline signatures cannot prove global state until settled; shops carry bounded exposure capped by last-synced balance until batch settlement |
 | Smart contract audit status | Built for X Layer Post-Quantum Season; independent third-party audit is required prior to institutional TVL |

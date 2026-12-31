@@ -54,7 +54,7 @@ Brands, Pump.fun / Web3 token communities, DAOs, and local merchants distribute 
 | **1. Commercialization & Business Model** | Built-in **0.50% (`50 bps`) settlement fee** on every merchant redemption (`99.50%` instant net payout) + B2B Campaign Studio for brands, DAOs, and Pump.fun creators running anti-dump loyalty vouchers and private contributor payouts. |
 | **2. User & Onchain Activity** | Zero-setup claim links & Telegram/X Red Packets lower onboarding to 15 seconds, auto-minting a soulbound **SigilPass PQ SBT** that tracks each user's cumulative verified PQ transactions on X Layer Mainnet. |
 | **3. Deep Post-Quantum Integration** | Load-bearing integration of **both** X Layer Mainnet PQ precompiles — **ML-DSA-65 (`...0100`, ~9,006 gas)** for all daily claims, QR bills, passes, and SBT proofs + **SLH-DSA-SHA2-128s (`...0101`, 30,000 gas)** for cold freezes & key rotation — plus **XKO address** formatting (`okx/xlayer-sdk`), **OKX Wallet**, and **ERC-5192 SBTs**. |
-| **4. Completeness & UX** | Full-stack Foundry Solidity contracts (12 unit & 256-run fuzz tests passing), interactive live mainnet precompile attack simulator, offline QR Merchant Till with batch settlement, Dual-PQ Guardian console, and 1-command `npm run judge` verifier. |
+| **4. Completeness & UX** | Full-stack Foundry Solidity contracts (20 unit & 256-run fuzz tests passing), a gas relayer so people can claim without a wallet, wallet linking and paper-backup recovery for every SigilPass, English and Chinese, interactive live mainnet precompile attack simulator, offline QR Merchant Till with batch settlement, Dual-PQ Guardian console, and 1-command `npm run judge` verifier. |
 
 ---
 
@@ -79,6 +79,16 @@ Every campaign enforces one public accounting invariant at every block:
 
 ---
 
+## Live on X Layer Mainnet
+
+<!-- mainnet:start -->
+
+The contracts aren't on mainnet yet. Until they are, the live site runs as a demo: signatures are checked by X Layer Mainnet, and nothing is sent. Addresses, transactions and measured gas appear here after the proof run below.
+
+<!-- mainnet:end -->
+
+---
+
 ## Quickstart & Independent Verification (Under 60 Seconds)
 
 Prerequisites: **Node 22+** and **Foundry** (`forge`). No private keys or API keys needed to run tests or verify live X Layer Mainnet precompiles.
@@ -94,19 +104,42 @@ npm run probe:pq
 # 2. Run the independent read-only judge verifier against X Layer Mainnet
 npm run judge
 
-# 3. Run all 12 Foundry Solidity unit & 256-run fuzz tests
+# 3. Run all 20 Foundry Solidity unit & 256-run fuzz tests
 npm run contracts:test
 
-# 4. Run web SDK & cryptography unit tests and launch the app
+# 4. Run every contract action against the real mainnet precompiles, without sending anything
+npm run dry-run
+
+# 5. Run web SDK & cryptography unit tests and launch the app
 cd web && npm install --legacy-peer-deps && npm test && npm run dev
 ```
 
 Open `http://localhost:5173` to access:
 - **Overview:** Generate real ML-DSA-65 & SLH-DSA keys in your browser and verify valid vs. 1-byte forged signatures live on `https://rpc.xlayer.tech`, plus the 30-second *"Try to Cheat"* guardrail check.
-- **Claim:** Claim a voucher, mint your **SigilPass ERC-5192 SBT**, and delegate bounded ML-DSA-65 spending passes.
+- **Claim:** Claim a voucher, mint your **SigilPass ERC-5192 SBT**, link it to OKX Wallet, turn on an SLH-DSA paper backup, and delegate bounded ML-DSA-65 spending passes.
 - **Studio:** Audit a private CSV roster locally (catching duplicate IDs, shared contacts, and fuzzy names without leaking PII) or generate viral Telegram/X Red Packet claim links.
 - **Till:** Generate QR bills, sign offline on the customer split-view phone, verify locally offline, and batch-settle on X Layer Mainnet.
 - **Guardians and Audit:** Sign 2-of-3 ML-DSA-65 and SLH-DSA quorums and verify 0-wei dust pro-rata sponsor refunds.
+
+`npm run dry-run` needs Foundry too. It puts the compiled contracts in place for a single `eth_call`, then claims, pays, freezes, recovers and tries four forbidden actions.
+
+---
+
+## Deploying to X Layer Mainnet
+
+Copy `.env.example` to `.env` and put a funded key in `DEPLOYER_PRIVATE_KEY`. Each step shows what it will spend and asks before sending anything.
+
+```bash
+npm run relayer:new      # makes a wallet that only pays gas for /api/relay
+npm run deploy:mainnet   # deploys both contracts and publishes their source on Sourcify
+npm run proof:mainnet    # one real transaction for every feature, and a public campaign
+npm run judge            # checks the deployment
+npm run vercel:env       # sets the live site's addresses and relayer key
+```
+
+The proof run saves its progress in `.proof/`, so it can be stopped and started again without paying twice. That folder also holds the public campaign's guardian keys, so back it up and never commit it.
+
+To rehearse for free, run `npm run local-chain` in one terminal and point `XLAYER_RPC_URL` at `http://127.0.0.1:8546` in another. Contracts there accept every signature, because anvil doesn't have X Layer's precompiles.
 
 ---
 
@@ -117,9 +150,12 @@ Open `http://localhost:5173` to access:
 | [`contracts/src/libraries/XLayerPQ.sol`](contracts/src/libraries/XLayerPQ.sol) | Native Solidity wrapper for X Layer `ML-DSA-65` (`...0100`) and `SLH-DSA-SHA2-128s` (`...0101`) precompiles |
 | [`contracts/src/SigilPassSBT.sol`](contracts/src/SigilPassSBT.sol) | ERC-721 + ERC-5192 Soulbound Post-Quantum Identity with fully onchain SVG metadata |
 | [`contracts/src/SigilVault.sol`](contracts/src/SigilVault.sol) | Multi-asset programmable voucher vault, commercial fee engine, bounded passes, dual-PQ guardians, and exact refunds |
-| [`contracts/test/SigilPay.t.sol`](contracts/test/SigilPay.t.sol) | 10 Foundry tests including 256-run fuzz verification of dust-free multi-sponsor refunds |
-| [`contracts/test/SigilPassCard.t.sol`](contracts/test/SigilPassCard.t.sol) | Checks that the onchain SigilPass card matches the web preview exactly |
+| [`contracts/test/SigilPay.t.sol`](contracts/test/SigilPay.t.sol) | 17 Foundry tests including 256-run fuzz verification of dust-free multi-sponsor refunds |
+| [`contracts/test/SigilPassCard.t.sol`](contracts/test/SigilPassCard.t.sol) | Checks that the onchain SigilPass card matches the web preview exactly and that `tokenURI()` stays under 4M gas |
 | [`web/src/lib/`](web/src/lib/) | Browser PQ crypto (`@noble/post-quantum` pinned to `0.7.1` matching `okx/xlayer-sdk`), XKO addresses, OKX Wallet connector, Merkle & offline bill engine |
+| [`web/api/relay.js`](web/api/relay.js) | Gas relayer. It sends six signed calls and nothing else, with rate and gas limits |
+| [`scripts/dry-run.mjs`](scripts/dry-run.mjs) | Runs the contracts against X Layer's real precompiles without sending anything |
+| [`scripts/mainnet-proof-run.mjs`](scripts/mainnet-proof-run.mjs) | Proves every feature with a real transaction and records the gas |
 | [`scripts/probe-precompiles.mjs`](scripts/probe-precompiles.mjs) | Live X Layer Mainnet precompile proof script |
 | [`scripts/judge.mjs`](scripts/judge.mjs) | 1-command independent verifier (`npm run judge`) |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Cryptographic specification, invariants, and threat model |

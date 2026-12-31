@@ -1,5 +1,6 @@
-import React, { useState, useMemo } from "react";
-import { Sparkles, Users, AlertTriangle, CheckCircle2, Copy, Shield } from "lucide-react";
+import React, { useState, useMemo, useEffect } from "react";
+import QRCode from "qrcode";
+import { Sparkles, Users, AlertTriangle, CheckCircle2, Copy, Shield, Printer, Share2 } from "lucide-react";
 import { parseAndAuditRoster } from "../lib/merkle.js";
 import { generateMLDSA65, generateSLHDSA128s } from "../lib/pq.js";
 
@@ -21,8 +22,30 @@ export default function CampaignStudio() {
   const [rosterCsv, setRosterCsv] = useState(SAMPLE_ROSTER);
   const [guardians, setGuardians] = useState(null);
   const [copied, setCopied] = useState(false);
+  const [cardQrs, setCardQrs] = useState({});
 
   const rosterAudit = useMemo(() => parseAndAuditRoster(rosterCsv, 1, 1), [rosterCsv]);
+  const origin = typeof window !== "undefined" ? window.location.origin : "https://sigilpay.vercel.app";
+  const shareLink = `${origin}/?tab=claim&campaign=1&code=${encodeURIComponent(accessCode)}`;
+
+  useEffect(() => {
+    if (mode !== "private-merkle") return;
+    let active = true;
+    Promise.all(
+      rosterAudit.recipients.slice(0, 4).map(async (r) => {
+        const url = `${origin}/?tab=claim&campaign=1&code=${r.secret}`;
+        const dataUrl = await QRCode.toDataURL(url, { width: 112, margin: 1 });
+        return [r.leaf, dataUrl];
+      })
+    )
+      .then((entries) => {
+        if (active) setCardQrs(Object.fromEntries(entries));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [rosterAudit, mode, origin]);
 
   function handleGenerateDualGuardians() {
     const ml = [generateMLDSA65(), generateMLDSA65(), generateMLDSA65()];
@@ -30,13 +53,19 @@ export default function CampaignStudio() {
     setGuardians({ ml, slh });
   }
 
-  const shareLink = `${typeof window !== "undefined" ? window.location.origin : "https://sigilpay.vercel.app"}/?tab=claim&campaign=1&code=${encodeURIComponent(accessCode)}`;
-
   function copyLink() {
     navigator.clipboard?.writeText(shareLink);
     setCopied(true);
     setTimeout(() => setCopied(false), 1800);
   }
+
+  const telegramShareUrl = `https://t.me/share/url?url=${encodeURIComponent(shareLink)}&text=${encodeURIComponent(
+    `Claim a post-quantum ${voucherAmount} ${asset} voucher + free ERC-5192 SigilPass PQ SBT on X Layer Mainnet (code: ${accessCode}):`
+  )}`;
+
+  const xShareUrl = `https://twitter.com/intent/tweet?text=${encodeURIComponent(
+    `Just launched "${title}" on @XLayerOfficial with SigilPay! Claim a quantum-proof ${voucherAmount} ${asset} voucher + ERC-5192 SigilPass SBT (verified by ML-DSA-65 precompile): ${shareLink}`
+  )}`;
 
   return (
     <div style={{ marginTop: 22 }}>
@@ -109,16 +138,24 @@ export default function CampaignStudio() {
               </div>
             )}
 
-            <div className="sim-row pass">
-              <div style={{ flex: 1 }}>
-                <div className="stat-label">Shareable Claim Link (Telegram / X)</div>
-                <div className="mono" style={{ fontSize: "0.74rem", marginTop: 4, wordBreak: "break-all", color: "#00E5A0" }}>
-                  {shareLink}
-                </div>
+            <div className="sim-row pass" style={{ flexDirection: "column" }}>
+              <div style={{ width: "100%", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                <div className="stat-label">Shareable Claim Link (Pre-fills Claim &amp; SBT Flow)</div>
+                <button className="btn btn-sm" onClick={copyLink}>
+                  <Copy size={13} /> {copied ? "Copied!" : "Copy Link"}
+                </button>
               </div>
-              <button className="btn btn-sm" onClick={copyLink}>
-                <Copy size={13} /> {copied ? "Copied!" : "Copy"}
-              </button>
+              <div className="mono" style={{ fontSize: "0.73rem", marginTop: 4, wordBreak: "break-all", color: "#00E5A0" }}>
+                {shareLink}
+              </div>
+              <div style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap" }}>
+                <a className="btn btn-sm" href={telegramShareUrl} target="_blank" rel="noreferrer">
+                  <Share2 size={13} /> Drop in Telegram
+                </a>
+                <a className="btn btn-sm" href={xShareUrl} target="_blank" rel="noreferrer">
+                  <Share2 size={13} /> Post on X
+                </a>
+              </div>
             </div>
           </div>
 
@@ -169,8 +206,9 @@ export default function CampaignStudio() {
                 <strong style={{ color: "#B6FF3B", fontSize: "0.9rem" }}>Public Post-Quantum Red Packet Mode</strong>
                 <p className="muted" style={{ fontSize: "0.82rem", margin: "6px 0 0" }}>
                   No Merkle list required. Every claimer binds a unique ML-DSA-65 public key
-                  fingerprint (`1 claim per PQ key`), verifies against X Layer&apos;s `...0100`
-                  precompile, and auto-mints their <strong>SigilPass PQ SBT</strong>.
+                  fingerprint (1 claim per PQ key), verifies against X Layer&apos;s{" "}
+                  <code className="mono">...0100</code> precompile, and auto-mints their{" "}
+                  <strong>SigilPass PQ SBT</strong>.
                 </p>
                 <div className="muted" style={{ fontSize: "0.78rem", marginTop: 8 }}>
                   Unclaimed OKB / USDT automatically returns to co-sponsors in exact dust-free shares
@@ -181,6 +219,48 @@ export default function CampaignStudio() {
           </div>
         </div>
       </div>
+
+      {/* Printable Private QR Voucher Cards */}
+      {mode === "private-merkle" && rosterAudit.recipients.length > 0 && (
+        <div className="panel" style={{ marginTop: 18 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
+            <div>
+              <h3 className="section-title">
+                <Printer size={17} color="#B6FF3B" /> Printable Zero-PII QR Voucher Cards (Preview 4 of {rosterAudit.totalCount})
+              </h3>
+              <p className="muted" style={{ margin: 0 }}>
+                Hand out printed cards or private links for users without smartphones — only the
+                Merkle nullifier proof hits X Layer.
+              </p>
+            </div>
+            <button className="btn btn-sm" onClick={() => window.print()}>
+              <Printer size={13} /> Print Cards
+            </button>
+          </div>
+          <div className="grid-2" style={{ marginTop: 12 }}>
+            {rosterAudit.recipients.slice(0, 4).map((r) => (
+              <div key={r.leaf} className="sim-row pass" style={{ marginTop: 0, alignItems: "center" }}>
+                {cardQrs[r.leaf] && (
+                  <div className="qr-frame" style={{ padding: 6 }}>
+                    <img src={cardQrs[r.leaf]} alt={`QR for ${r.name}`} style={{ width: 88, height: 88, display: "block" }} />
+                  </div>
+                )}
+                <div style={{ flex: 1 }}>
+                  <div style={{ fontWeight: 700, fontSize: "0.86rem" }}>
+                    {r.name} <span className="badge badge-lime">{voucherAmount} {asset}</span>
+                  </div>
+                  <div className="mono" style={{ fontSize: "0.72rem", color: "#00E5A0", marginTop: 4 }}>
+                    Claim Secret: {r.secret}
+                  </div>
+                  <div className="mono" style={{ fontSize: "0.7rem", color: "var(--text-muted)", marginTop: 2 }}>
+                    Nullifier: {r.nullifier.slice(0, 18)}... · Proof depth: {r.proof.length}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Dual-PQ Guardian Setup */}
       <div className="panel" style={{ marginTop: 18 }}>

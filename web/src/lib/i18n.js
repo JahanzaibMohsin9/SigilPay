@@ -1,4 +1,3 @@
-import { useSyncExternalStore } from "react";
 import zh from "./zh.js";
 
 const STORAGE_KEY = "sigilpay.lang";
@@ -47,14 +46,8 @@ export function t(text, values) {
 /** Marks a string in a constant for translation, so the tests can find it. `t` does the work later. */
 export const k = (text) => text;
 
-/** Re-renders the component when the language changes. */
-export function useLang() {
-  return useSyncExternalStore(
-    (notify) => {
-      listeners.add(notify);
-      return () => listeners.delete(notify);
-    },
-    getLang,
-    () => "en"
-  );
+/** Calls `notify` after each language change. Returns a function that stops it. */
+export function onLangChange(notify) {
+  listeners.add(notify);
+  return () => listeners.delete(notify);
 }

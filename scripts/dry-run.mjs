@@ -1,7 +1,7 @@
 /**
  * Runs the whole product against X Layer Mainnet's real precompiles without sending a transaction.
  *
- *   npm run contracts:build && npm run dry-run
+ *   npm run dry-run
  *
  * One `eth_call` deploys both contracts to made-up addresses and makes every kind of call with
  * real ML-DSA-65 and SLH-DSA signatures. X Layer forgets it all when the call ends.

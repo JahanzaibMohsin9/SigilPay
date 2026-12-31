@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ChartNoAxesColumn, LayoutDashboard, Megaphone, ShieldCheck, Store, Ticket, Wallet } from "lucide-react";
 import { loadOrCreateBrowserIdentity } from "./lib/pq.js";
-import { applyLang, k, setLang, t, useLang } from "./lib/i18n.js";
+import { applyLang, k, setLang, t } from "./lib/i18n.js";
+import { useLang } from "./lib/useLang.js";
 import { fetchNetworkStatus, connectWallet, shortAddr } from "./lib/xlayer.js";
 import { Button, ToastProvider, friendlyError, useToast } from "./components/ui.jsx";
 import LiveSimulator from "./components/LiveSimulator.jsx";

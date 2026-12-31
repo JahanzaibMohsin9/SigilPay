@@ -14,7 +14,7 @@
     "web:test": "npm --prefix web run test",
     "start": "npm --prefix web run dev",
     "local-chain": "node scripts/local-chain.mjs",
-    "dry-run": "node scripts/dry-run.mjs",
+    "dry-run": "npm run contracts:build --silent && node scripts/dry-run.mjs",
     "relayer:new": "node scripts/new-relayer.mjs",
     "deploy:mainnet": "node --env-file=.env scripts/deploy-mainnet.mjs",
     "proof:mainnet": "node --env-file=.env scripts/mainnet-proof-run.mjs",

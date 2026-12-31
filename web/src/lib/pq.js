@@ -153,3 +153,37 @@ export function exportIdentityBackup(identity) {
     2
   );
 }
+
+export function importIdentityBackup(jsonText) {
+  const parsed = JSON.parse(jsonText);
+  if (!parsed?.publicKeyHex || !parsed?.secretKeyHex) {
+    throw new Error("Invalid SigilPay backup file: missing publicKeyHex or secretKeyHex.");
+  }
+  const publicKey = getBytes(parsed.publicKeyHex);
+  const secretKey = getBytes(parsed.secretKeyHex);
+  if (publicKey.length !== PQ_CONSTANTS.ML_DSA_65_PK_LEN) {
+    throw new Error(`Invalid ML-DSA-65 public key length: expected 1952 bytes, got ${publicKey.length}.`);
+  }
+  const fingerprint = keyFingerprint(publicKey);
+  const createdAt = Date.now();
+  if (typeof localStorage !== "undefined") {
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        publicKeyHex: parsed.publicKeyHex,
+        secretKeyHex: parsed.secretKeyHex,
+        createdAt,
+      })
+    );
+  }
+  return {
+    scheme: "ML-DSA-65",
+    standard: "NIST FIPS 204",
+    publicKey,
+    secretKey,
+    publicKeyHex: parsed.publicKeyHex,
+    secretKeyHex: parsed.secretKeyHex,
+    fingerprint,
+    createdAt,
+  };
+}

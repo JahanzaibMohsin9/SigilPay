@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from "react";
 import QRCode from "qrcode";
-import { QrCode, WifiOff, CheckCircle2, Layers, Store, ShieldCheck } from "lucide-react";
+import { QrCode, WifiOff, CheckCircle2, Layers, Store, ShieldCheck, AlertTriangle } from "lucide-react";
 import { keccak256, toUtf8Bytes, getBytes, parseUnits, formatUnits } from "ethers";
 import { signMLDSA65, verifyMLDSA65Local } from "../lib/pq.js";
 import { computeRedeemDigest, computeVoucherId } from "../lib/contracts.js";
@@ -77,11 +77,13 @@ export default function MerchantTill({ identity }) {
       {
         ...bill,
         voucherId,
+        vaultAddr,
         digest,
         publicKey: identity.publicKey,
         signature,
         signatureHex,
         localVerified,
+        tampered: false,
         merchantNet: split.merchantNet,
         fee: split.fee,
         settled: false,
@@ -91,9 +93,43 @@ export default function MerchantTill({ identity }) {
     setBill(null);
   }
 
+  /**
+   * Demonstrates offline cryptographic tamper detection: alters the queued bill amount
+   * to $1.00 and recomputes the digest — local ML-DSA-65 verification immediately flags it.
+   */
+  function handleSimulateTamper(billId) {
+    setSignedQueue((prev) =>
+      prev.map((item) => {
+        if (item.billId !== billId) return item;
+        const tamperedAmt = parseUnits("1.00", 6);
+        const tamperedDigest = computeRedeemDigest({
+          vaultAddress: item.vaultAddr,
+          voucherId: item.voucherId,
+          merchant: item.merchantAddr,
+          amount: tamperedAmt,
+          billId: item.billId,
+          nonce: BigInt(item.nonce),
+          deadline: BigInt(item.deadline),
+        });
+        const stillValid = verifyMLDSA65Local(item.publicKey, item.signature, tamperedDigest);
+        return {
+          ...item,
+          amount: tamperedAmt.toString(),
+          amountDisplay: "1.00 (TAMPERED)",
+          digest: tamperedDigest,
+          localVerified: stillValid,
+          tampered: true,
+        };
+      })
+    );
+  }
+
   async function handleBatchSettle() {
-    const pending = signedQueue.filter((q) => !q.settled);
-    if (pending.length === 0) return;
+    const pending = signedQueue.filter((q) => !q.settled && q.localVerified);
+    if (pending.length === 0) {
+      setSettleResult({ error: "No valid un-tampered bills in queue to settle." });
+      return;
+    }
     setSettling(true);
     setSettleResult(null);
     try {
@@ -115,7 +151,7 @@ export default function MerchantTill({ identity }) {
         lastLatency = res.latencyMs;
       }
 
-      setSignedQueue((prev) => prev.map((q) => ({ ...q, settled: true })));
+      setSignedQueue((prev) => prev.map((q) => (q.localVerified ? { ...q, settled: true } : q)));
       setSettleResult({
         verifiedCount,
         totalGross: formatUnits(totalGross, 6),
@@ -130,7 +166,7 @@ export default function MerchantTill({ identity }) {
     }
   }
 
-  const pendingCount = signedQueue.filter((q) => !q.settled).length;
+  const pendingValidCount = signedQueue.filter((q) => !q.settled && q.localVerified).length;
 
   return (
     <div style={{ marginTop: 22 }}>
@@ -141,8 +177,8 @@ export default function MerchantTill({ identity }) {
               <Store size={18} color="#B6FF3B" /> Merchant Till &amp; Offline PQ QR Checkout
             </h2>
             <p className="muted" style={{ margin: 0 }}>
-              Accept ML-DSA-65 signed voucher bills even during full network outages, verify
-              cryptographically on the shop phone, and batch-settle on X Layer Mainnet in 1 press.
+              Installable PWA till: accept ML-DSA-65 signed voucher bills even during full network
+              outages, catch tampered bills offline, and batch-settle on X Layer Mainnet in 1 press.
             </p>
           </div>
           <button
@@ -229,17 +265,16 @@ export default function MerchantTill({ identity }) {
               <Layers size={17} color="#00E5A0" /> Offline Verified Queue ({signedQueue.length} Bills)
             </h3>
             <p className="muted" style={{ margin: 0 }}>
-              Each bill is verified locally via <code className="mono">@noble/post-quantum</code>{" "}
-              offline, then re-verified onchain by X Layer&apos;s <code className="mono">...0100</code>{" "}
-              precompile during batch settlement.
+              Try clicking <strong>Tamper Amount</strong> on any queued bill to watch the till catch
+              a forged bill offline via ML-DSA-65 before batch settlement.
             </p>
           </div>
           <button
             className="btn btn-primary btn-sm"
             onClick={handleBatchSettle}
-            disabled={pendingCount === 0 || settling}
+            disabled={pendingValidCount === 0 || settling}
           >
-            {settling ? "Re-verifying on X Layer Mainnet..." : `Batch Settle ${pendingCount} Queued Bill(s)`}
+            {settling ? "Re-verifying on X Layer Mainnet..." : `Batch Settle ${pendingValidCount} Valid Bill(s)`}
           </button>
         </div>
 
@@ -272,8 +307,8 @@ export default function MerchantTill({ identity }) {
                 <th>Bill Code</th>
                 <th>Gross</th>
                 <th>Merchant Net (99.5%)</th>
-                <th>Offline Check</th>
-                <th>Mainnet Status</th>
+                <th>Offline ML-DSA-65 Check</th>
+                <th>Status / Security Test</th>
               </tr>
             </thead>
             <tbody>
@@ -281,16 +316,33 @@ export default function MerchantTill({ identity }) {
                 <tr key={item.billId}>
                   <td className="mono">#{item.code}</td>
                   <td>${item.amountDisplay}</td>
-                  <td style={{ color: "#00E5A0" }}>${formatUnits(item.merchantNet, 6)}</td>
-                  <td>
-                    <span className="badge badge-ok">
-                      <CheckCircle2 size={12} /> {item.localVerified ? "ML-DSA OK" : "BAD"}
-                    </span>
+                  <td style={{ color: item.localVerified ? "#00E5A0" : "#FF5D6C" }}>
+                    ${formatUnits(item.merchantNet, 6)}
                   </td>
                   <td>
-                    <span className={`badge ${item.settled ? "badge-lime" : "badge-warn"}`}>
-                      {item.settled ? "SETTLED (0x01)" : "QUEUED OFFLINE"}
+                    {item.localVerified ? (
+                      <span className="badge badge-ok">
+                        <CheckCircle2 size={12} /> ML-DSA-65 VALID
+                      </span>
+                    ) : (
+                      <span className="badge badge-danger">
+                        <AlertTriangle size={12} /> TAMPER CAUGHT
+                      </span>
+                    )}
+                  </td>
+                  <td style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                    <span className={`badge ${item.settled ? "badge-lime" : item.localVerified ? "badge-warn" : "badge-danger"}`}>
+                      {item.settled ? "SETTLED (0x01)" : item.localVerified ? "QUEUED OFFLINE" : "BLOCKED"}
                     </span>
+                    {!item.settled && item.localVerified && (
+                      <button
+                        className="btn btn-danger btn-sm"
+                        style={{ padding: "4px 8px", fontSize: "0.7rem" }}
+                        onClick={() => handleSimulateTamper(item.billId)}
+                      >
+                        Tamper Amount
+                      </button>
+                    )}
                   </td>
                 </tr>
               ))}

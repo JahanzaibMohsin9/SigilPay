@@ -7,11 +7,12 @@ import {
   hexlify,
   isAddress,
   keccak256,
+  parseUnits,
   randomBytes,
   solidityPackedKeccak256,
   toUtf8Bytes,
 } from "ethers";
-import { Download, KeyRound, Printer, Rocket, Send } from "lucide-react";
+import { Coins, Download, KeyRound, Printer, Rocket, Send } from "lucide-react";
 import { parseAndAuditRoster } from "../lib/merkle.js";
 import { signMLDSA65 } from "../lib/pq.js";
 import { encodeProof } from "../lib/sbtSvg.js";
@@ -24,6 +25,7 @@ import {
   approveToken,
   assetInfo,
   loadCampaign,
+  loadToken,
   read,
   saveCampaign,
   savedCampaigns,
@@ -69,6 +71,14 @@ const KEY_SETS = [
 
 const myCampaigns = () => savedCampaigns().filter((c) => c.vault === DEPLOYED.vaultAddress);
 
+const unitsOrZero = (text, decimals) => {
+  try {
+    return parseUnits(text.trim(), decimals);
+  } catch {
+    return 0n;
+  }
+};
+
 const campaignIdFrom = (receipt) => {
   for (const entry of receipt.logs) {
     const parsed = vaultEvents.parseLog(entry);
@@ -110,8 +120,6 @@ export default function CampaignStudio({ guardianKeys, setGuardianKeys, wallet, 
   );
   const roster = liveRoster || draftRoster;
 
-  const symbol = active?.symbol || (asset === "CUSTOM" ? t("tokens") : asset);
-  const shownAmount = active?.amount || voucherAmount;
   const origin = window.location.origin;
   const linkFor = (code, proof = []) =>
     `${origin}/?tab=claim#campaign=${active?.id ?? 1}&code=${encodeURIComponent(code)}${
@@ -127,9 +135,24 @@ export default function CampaignStudio({ guardianKeys, setGuardianKeys, wallet, 
   const shopList = shops.split(/[\s,;]+/).filter(Boolean);
   const shopsOk = shopList.every((s) => isAddress(s));
   const tokenOk = asset !== "CUSTOM" || isAddress(tokenAddress.trim());
+  const assetAddress =
+    asset === "OKB" ? ZeroAddress : asset === "CUSTOM" ? (isAddress(tokenAddress.trim()) ? tokenAddress.trim() : "") : TOKENS[asset];
+  const isToken = Boolean(assetAddress) && assetAddress !== ZeroAddress;
+  const token = useLive(
+    async () => (isToken && !active ? loadToken(assetAddress, wallet?.address) : null),
+    [assetAddress, wallet?.address, Boolean(active)]
+  );
+  const tokenInfo = isToken && token.data?.asset === assetAddress ? token.data : null;
+  const funding = tokenInfo ? unitsOrZero(voucherAmount, tokenInfo.decimals) * BigInt(Number.isInteger(vouchers) ? vouchers : 0) : 0n;
+  const tooLittle = tokenInfo?.balance !== undefined && tokenInfo.balance < funding;
+  const tokenReady = !LIVE || !isToken || (Boolean(tokenInfo) && !tooLittle);
+  const isAntiDump = asset === "CUSTOM" && merchantPolicy === "allowlist";
   const countOk = isPrivate || (/^\d{1,5}$/.test(count.trim()) && Number(count) > 0);
   const daysOk = /^\d{1,3}$/.test(days.trim()) && Number(days) > 0;
-  const draftOk = Number(voucherAmount) > 0 && vouchers > 0 && shopsOk && tokenOk && countOk && daysOk && title.trim();
+  const draftOk = Number(voucherAmount) > 0 && vouchers > 0 && shopsOk && tokenOk && countOk && daysOk && tokenReady && title.trim();
+
+  const symbol = active?.symbol || (asset === "CUSTOM" ? tokenInfo?.symbol || t("tokens") : asset);
+  const shownAmount = active?.amount || voucherAmount;
 
   const states = useLive(
     async () => Object.fromEntries(await Promise.all(mineList.map(async (c) => [c.id, await loadCampaign(c.id)]))),
@@ -152,6 +175,16 @@ export default function CampaignStudio({ guardianKeys, setGuardianKeys, wallet, 
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [roster, isPrivate, linksWork, origin]);
+
+  function applyAntiDump() {
+    setMode("open-drop");
+    setTitle(t("Holder rewards"));
+    setAsset("CUSTOM");
+    setVoucherAmount("100");
+    setCount("100");
+    setDays("30");
+    setMerchantPolicy("allowlist");
+  }
 
   async function handleGenerateGuardians() {
     setGuardiansBusy(true);
@@ -180,11 +213,12 @@ export default function CampaignStudio({ guardianKeys, setGuardianKeys, wallet, 
     let hash = "";
     const onHash = (h) => setStatus({ hash: (hash = h) });
     try {
-      const assetAddress = asset === "OKB" ? ZeroAddress : asset === "CUSTOM" ? tokenAddress.trim() : TOKENS[asset];
-      const token = await assetInfo(assetAddress);
+      // Read once more: the balance may have changed since the form was filled in.
+      const token = isToken ? await loadToken(assetAddress, wallet.address) : await assetInfo(assetAddress);
       const each = parseAmount(voucherAmount, token.decimals);
       if (!each) throw new Error(t("Enter an amount above 0."));
       const funding = each * BigInt(vouchers);
+      if (isToken && token.balance < funding) throw new Error(t("Your wallet doesn't have enough {token}.", { token: token.symbol }));
 
       // Recipient codes depend on the campaign number, so this works from the next one.
       const expectedId = await read.vault.nextCampaignId();
@@ -390,6 +424,29 @@ export default function CampaignStudio({ guardianKeys, setGuardianKeys, wallet, 
           {!active && (
             <section className="panel">
               <h2>{t("Campaign")}</h2>
+              <div className={`preset ${isAntiDump ? "preset-on" : ""}`}>
+                <Coins size={22} aria-hidden="true" />
+                <div>
+                  <h3>{t("Creator and community anti-dump voucher")}</h3>
+                  <p>
+                    {t(
+                      "Reward your holders with vouchers instead of loose tokens. A voucher only pays partners you approve, so it can't be swapped on a DEX. Any ERC-20 on X Layer works, including a Pump.fun community's token."
+                    )}
+                  </p>
+                  {isAntiDump ? (
+                    <ol>
+                      <li>{t("Paste your token's address below.")}</li>
+                      <li>{t("List the partners who accept it.")}</li>
+                      <li>{t("Unclaimed tokens come back to you after the end date.")}</li>
+                    </ol>
+                  ) : (
+                    <Button small onClick={applyAntiDump}>
+                      {t("Use this preset")}
+                    </Button>
+                  )}
+                  {isAntiDump && <p className="preset-note">{t("A partner can still sell the tokens it's paid, so agree on that with them first.")}</p>}
+                </div>
+              </div>
               <Field label={t("Name")}>
                 <input className="input" maxLength={80} value={title} onChange={(e) => setTitle(e.target.value)} />
               </Field>
@@ -416,6 +473,54 @@ export default function CampaignStudio({ guardianKeys, setGuardianKeys, wallet, 
                     onChange={(e) => setTokenAddress(e.target.value)}
                   />
                 </Field>
+              )}
+              {LIVE && isToken && (
+                <div className="token-card" aria-live="polite">
+                  {token.error ? (
+                    <p className="is-bad">{friendlyError(token.error)}</p>
+                  ) : !tokenInfo ? (
+                    <p>{t("Reading the token from X Layer")}</p>
+                  ) : (
+                    <>
+                      <dl>
+                        <div>
+                          <dt>{t("Token")}</dt>
+                          <dd>{tokenInfo.symbol}</dd>
+                        </div>
+                        <div>
+                          <dt>{t("Decimals")}</dt>
+                          <dd>{tokenInfo.decimals}</dd>
+                        </div>
+                        <div>
+                          <dt>{t("Your balance")}</dt>
+                          <dd>{wallet ? amountText(tokenInfo.balance ?? 0n, tokenInfo.decimals, 4) : t("Connect a wallet")}</dd>
+                        </div>
+                      </dl>
+                      {tooLittle ? (
+                        <p className="is-bad">
+                          {t("This campaign needs {amount} {token}. Your wallet holds less.", {
+                            amount: amountText(funding, tokenInfo.decimals, 4),
+                            token: tokenInfo.symbol,
+                          })}
+                        </p>
+                      ) : (
+                        wallet &&
+                        funding > 0n && (
+                          <p>
+                            {tokenInfo.allowance >= funding
+                              ? t("The vault is already approved for this amount.")
+                              : t("Your wallet asks twice: once to approve this exact amount, once to fund.")}
+                          </p>
+                        )
+                      )}
+                      {asset === "CUSTOM" && (
+                        <p className="token-warning">
+                          {t("Don't use a token that takes a fee on each transfer or changes balances by itself. The pool would come up short.")}
+                        </p>
+                      )}
+                    </>
+                  )}
+                </div>
               )}
               {LIVE && (
                 <div className="form-row">

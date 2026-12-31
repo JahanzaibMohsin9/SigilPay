@@ -38,7 +38,7 @@ function record(status, name, detail) {
 }
 
 function loadDeploymentManifest() {
-  const manifestPath = path.resolve("deployment.mainnet.json");
+  const manifestPath = path.resolve(process.env.DEPLOYMENT_FILE || "deployment.mainnet.json");
   if (fs.existsSync(manifestPath)) {
     return JSON.parse(fs.readFileSync(manifestPath, "utf8"));
   }
@@ -134,14 +134,16 @@ async function main() {
     }
 
     const vault = new Contract(deployment.vaultAddress, VAULT_ABI, provider);
-    const [directMl, directSlh] = await Promise.all([
+    const [directMl, directSlh, forgedMl, forgedSlh] = await Promise.all([
       vault.verifyMLDSA65Direct(ml.publicKey, mlSig, msg32),
       vault.verifySLHDSADirect(slh.publicKey, msg32, slhSig),
+      vault.verifyMLDSA65Direct(ml.publicKey, mlBad, msg32),
+      vault.verifySLHDSADirect(slh.publicKey, msg32, slhBad),
     ]);
-    if (directMl && directSlh) {
-      record("PASS", "SigilVault onchain Dual-PQ contract verification", "ML-DSA-65 & SLH-DSA both returned true via SigilVault");
+    if (directMl && directSlh && !forgedMl && !forgedSlh) {
+      record("PASS", "SigilVault onchain Dual-PQ contract verification", "SigilVault accepts real ML-DSA-65 & SLH-DSA signatures and refuses forged ones");
     } else {
-      record("FAIL", "SigilVault onchain Dual-PQ contract verification", `ml=${directMl}, slh=${directSlh}`);
+      record("FAIL", "SigilVault onchain Dual-PQ contract verification", `real ml=${directMl}, slh=${directSlh}; forged ml=${forgedMl}, slh=${forgedSlh}`);
     }
 
     const nextId = Number(await vault.nextCampaignId());

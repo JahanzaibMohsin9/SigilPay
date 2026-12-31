@@ -32,13 +32,14 @@ curl -X POST https://sigilpay-xlayer.vercel.app/api/relay \
 
 ## Check it from the command line
 
-You need Node 22 or newer. The last two commands also need [Foundry](https://getfoundry.sh). None of them need a key or send a transaction.
+You need Node 22 or newer. `dry-run` and `contracts:test` also need [Foundry](https://getfoundry.sh). None of them need a key or send a transaction.
 
 ```bash
 git clone https://github.com/JahanzaibMohsin9/SigilPay.git
 cd SigilPay
 npm install
 npm run judge            # 8 checks against the deployed contracts
+npm run simulate         # claim, pay and link a wallet on the live contracts, read-only
 npm run probe:pq         # both post-quantum precompiles, real and forged
 npm run dry-run          # 21 contract actions on the real precompiles
 npm run contracts:test   # 20 contract tests

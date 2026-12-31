@@ -5,6 +5,7 @@ contracts/cache/
 contracts/broadcast/
 web/dist/
 .vite/
+.vercel/
 
 # Environment & secrets — NEVER commit keys
 .env

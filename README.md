@@ -29,6 +29,16 @@
   <a href="docs/ARCHITECTURE.md">Architecture</a>
 </p>
 
+<p align="center">
+  <a href="https://sigilpay-xlayer.vercel.app/"><img src="docs/images/hero.webp" width="900" alt="The SigilPay home page. A strip shows live mainnet figures, and X Layer has accepted a real signature and refused an altered copy." /></a>
+</p>
+
+<p align="center">
+  <img src="docs/images/screens.webp" width="900" alt="A SigilPass card with its rosette, a QR bill on the customer's phone, and the till blocking a signed bill after its amount was changed." />
+  <br />
+  <sub>The SigilPass card on the live site, before minting, and the till in demo mode. Every rosette is drawn from a key or signature. The till blocks a changed bill without a connection.</sub>
+</p>
+
 ---
 
 ## What Problem Does SigilPay Solve?
@@ -83,10 +93,10 @@ Every campaign enforces one public accounting invariant at every block:
 
 <!-- mainnet:start -->
 
-| Contract | Address |
-| --- | --- |
-| SigilVault | [`0x6D3D077c3088200143606819Ef31456D16B0061D`](https://www.oklink.com/x-layer/address/0x6D3D077c3088200143606819Ef31456D16B0061D) |
-| SigilPassSBT | [`0xd84C4619041FDa3ec7A57699d2D9e50dAC45CB53`](https://www.oklink.com/x-layer/address/0xd84C4619041FDa3ec7A57699d2D9e50dAC45CB53) |
+| Contract | Address | Verified source |
+| --- | --- | --- |
+| SigilVault | [`0x6D3D077c3088200143606819Ef31456D16B0061D`](https://www.oklink.com/x-layer/address/0x6D3D077c3088200143606819Ef31456D16B0061D) | [Sourcify](https://repo.sourcify.dev/196/0x6D3D077c3088200143606819Ef31456D16B0061D) |
+| SigilPassSBT | [`0xd84C4619041FDa3ec7A57699d2D9e50dAC45CB53`](https://www.oklink.com/x-layer/address/0xd84C4619041FDa3ec7A57699d2D9e50dAC45CB53) | [Sourcify](https://repo.sourcify.dev/196/0xd84C4619041FDa3ec7A57699d2D9e50dAC45CB53) |
 
 Campaign No. 1 is open to everyone. The access code is `XLAYERPQ`.
 

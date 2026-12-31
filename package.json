@@ -1,0 +1,22 @@
+{
+  "name": "sigilpay",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Post-quantum programmable vouchers, private community drops, and instant merchant settlement on X Layer Mainnet.",
+  "scripts": {
+    "probe:pq": "node scripts/probe-precompiles.mjs",
+    "judge": "node scripts/judge.mjs",
+    "contracts:test": "cd contracts && forge test -vv",
+    "contracts:build": "cd contracts && forge build",
+    "web:dev": "npm --prefix web run dev",
+    "web:build": "npm --prefix web run build",
+    "web:test": "npm --prefix web run test",
+    "start": "npm --prefix web run dev"
+  },
+  "dependencies": {
+    "@noble/hashes": "2.4.0",
+    "@noble/post-quantum": "0.7.1",
+    "ethers": "^6.13.5"
+  }
+}

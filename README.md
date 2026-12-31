@@ -13,10 +13,20 @@
 </p>
 
 <p align="center">
-  <img alt="Chain: X Layer Mainnet 196" src="https://img.shields.io/badge/X_Layer_Mainnet-Chain_196-B6FF3B?style=for-the-badge&logoColor=080B0E&labelColor=0E1318" />
+  <a href="https://sigilpay-xlayer.vercel.app/"><img alt="Live Demo on X Layer" src="https://img.shields.io/badge/Live_Demo-sigilpay--xlayer.vercel.app-B6FF3B?style=for-the-badge&logoColor=080B0E&labelColor=0E1318" /></a>
+  <a href="https://github.com/JahanzaibMohsin9/SigilPay/actions"><img alt="CI Status" src="https://img.shields.io/github/actions/workflow/status/JahanzaibMohsin9/SigilPay/ci.yml?branch=main&style=for-the-badge&label=CI&labelColor=0E1318&color=00E5A0" /></a>
   <img alt="NIST FIPS 204 ML-DSA-65" src="https://img.shields.io/badge/ML--DSA--65-0x786C...0100-00E5A0?style=for-the-badge&labelColor=0E1318" />
   <img alt="NIST FIPS 205 SLH-DSA" src="https://img.shields.io/badge/SLH--DSA--128s-0x786C...0101-00E5A0?style=for-the-badge&labelColor=0E1318" />
   <img alt="ERC-5192 Soulbound" src="https://img.shields.io/badge/SigilPass_SBT-ERC--5192-B6FF3B?style=for-the-badge&labelColor=0E1318" />
+</p>
+
+<p align="center">
+  <strong><a href="https://sigilpay-xlayer.vercel.app/">Try Live App (30-Second Guided Demo)</a></strong> ·
+  <a href="https://sigilpay-xlayer.vercel.app/?tab=claim&campaign=1&code=XLAYERPQ">Claim &amp; Mint PQ SBT</a> ·
+  <a href="https://sigilpay-xlayer.vercel.app/?tab=studio">Campaign Studio</a> ·
+  <a href="https://sigilpay-xlayer.vercel.app/?tab=till">Offline QR Till</a> ·
+  <a href="https://sigilpay-xlayer.vercel.app/?tab=guardians">Dual-PQ Guardians</a> ·
+  <a href="docs/ARCHITECTURE.md">Architecture</a>
 </p>
 
 ---

@@ -68,5 +68,6 @@ Paper backups, spending passes, guardian actions, new campaigns and refunds need
 | Private claim code leaking through server logs | Codes sit behind the `#` in the link, which browsers never send to a server |
 | Relayer drained or misused | Six allowed calls, local signature checks, rate and gas limits, and a separate wallet with a small balance |
 | Lost guardian keys | Keys are saved only to a file the campaign owner downloads. Without that file, nobody can freeze or manage the campaign |
+| Tokens that charge a fee on transfer or change balances by themselves | Not supported. The vault records the amount it asked for, so such a token would leave its campaign short. The studio warns creators before they fund one |
 | Offline double-spend before settlement | Offline signatures cannot prove global state until settled; shops carry bounded exposure capped by last-synced balance until batch settlement |
 | Smart contract audit status | Built for X Layer Post-Quantum Season; independent third-party audit is required prior to institutional TVL |

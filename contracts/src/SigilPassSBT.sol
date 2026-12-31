@@ -19,6 +19,11 @@ interface IERC5192 {
  *  - Mintable either automatically by SigilVault upon a user's first PQ voucher claim,
  *    or directly via `mintWithProof` (gasless or self-submitted) after proving live
  *    ML-DSA-65 key control against X Layer's precompile `0x786c61796572...0100`.
+ *  - `linkWallet` re-binds a pass to a new address on the key holder's signature. That is the
+ *    only way a pass changes address: ERC-721 transfers and approvals always revert.
+ *  - `setRecoveryKey` + `rotateKeyWithSLHDSA` replace a lost or stolen ML-DSA-65 key using an
+ *    SLH-DSA-SHA2-128s paper backup, checked by precompile `0x786c61796572...0101`. Rotation
+ *    moves the pass only. Vouchers in SigilVault stay with the key that claimed them.
  */
 contract SigilPassSBT is IERC5192 {
     enum Tier {
@@ -46,11 +51,21 @@ contract SigilPassSBT is IERC5192 {
     mapping(bytes32 => uint256) public tokenOfKeyHash;
     mapping(uint256 => PassData) public passData;
 
+    /// @notice Goes up by one with every signed change to a pass, so no signature works twice.
+    mapping(uint256 => uint64) public passNonce;
+    /// @notice keccak256 of the pass's 32-byte SLH-DSA recovery public key, or zero if unset.
+    mapping(uint256 => bytes32) public recoveryHashOf;
+    /// @notice Keys that were rotated out. They can never hold a pass again.
+    mapping(bytes32 => bool) public retiredKey;
+
     event Transfer(address indexed from, address indexed to, uint256 indexed tokenId);
     event VaultLinked(address indexed vault);
     event PassMinted(uint256 indexed tokenId, address indexed owner, bytes32 indexed mlDsaKeyHash, Tier tier);
     event PassActivityRecorded(uint256 indexed tokenId, uint32 newTxCount);
     event PassTierUpgraded(uint256 indexed tokenId, Tier newTier);
+    event WalletLinked(uint256 indexed tokenId, address indexed previousOwner, address indexed newOwner);
+    event RecoveryKeySet(uint256 indexed tokenId, bytes32 indexed slhDsaRecoveryHash);
+    event PassKeyRotated(uint256 indexed tokenId, bytes32 indexed oldKeyHash, bytes32 indexed newKeyHash);
 
     error SoulboundTransferBlocked();
     error AlreadyHasPass();
@@ -60,6 +75,12 @@ contract SigilPassSBT is IERC5192 {
     error TokenDoesNotExist();
     error VaultAlreadySet();
     error ZeroAddress();
+    error ZeroRecoveryHash();
+    error RecoveryAlreadySet();
+    error NoRecoveryKey();
+    error WrongRecoveryKey();
+    error InvalidSLHDSAProof();
+    error KeyRetired();
 
     constructor() {
         deployer = msg.sender;
@@ -176,6 +197,8 @@ contract SigilPassSBT is IERC5192 {
         if (tokenOfKeyHash[mlDsaKeyHash] != 0) {
             return tokenOfKeyHash[mlDsaKeyHash];
         }
+        // A retired key can still claim vouchers, it just doesn't earn a pass.
+        if (retiredKey[mlDsaKeyHash]) return 0;
         return _mint(recipient, mlDsaKeyHash, tier);
     }
 
@@ -191,6 +214,7 @@ contract SigilPassSBT is IERC5192 {
     function _mint(address recipient, bytes32 keyHash, Tier tier) internal returns (uint256 tokenId) {
         if (tokenOfOwner[recipient] != 0) revert AlreadyHasPass();
         if (tokenOfKeyHash[keyHash] != 0) revert KeyAlreadyBound();
+        if (retiredKey[keyHash]) revert KeyRetired();
 
         tokenId = ++totalSupply;
         _ownerOf[tokenId] = recipient;
@@ -206,6 +230,150 @@ contract SigilPassSBT is IERC5192 {
         emit Transfer(address(0), recipient, tokenId);
         emit Locked(tokenId);
         emit PassMinted(tokenId, recipient, keyHash, tier);
+    }
+
+    // ---- Wallet Linking (ML-DSA-65 via `...0100`) ----
+
+    function linkWalletDigest(uint256 tokenId, address newOwner, uint64 nonce) public view returns (bytes32) {
+        return keccak256(
+            abi.encodePacked(
+                "SIGILPASS_LINK_WALLET_V1",
+                block.chainid,
+                address(this),
+                tokenId,
+                passData[tokenId].mlDsaKeyHash,
+                newOwner,
+                nonce
+            )
+        );
+    }
+
+    /// @notice Moves the signer's pass to `newOwner`, for example from a browser key to an OKX
+    ///         Wallet. Anyone can submit it, but only the pass's own ML-DSA-65 key can sign it.
+    function linkWallet(
+        address newOwner,
+        bytes calldata mlDsaPubKey,
+        bytes calldata mlDsaSig
+    ) external returns (uint256 tokenId) {
+        if (newOwner == address(0)) revert ZeroAddress();
+        tokenId = _passOfKey(mlDsaPubKey);
+        if (tokenOfOwner[newOwner] != 0) revert AlreadyHasPass();
+
+        bytes32 digest = linkWalletDigest(tokenId, newOwner, passNonce[tokenId]);
+        if (!XLayerPQ.verifyMLDSA65(mlDsaPubKey, mlDsaSig, digest)) revert InvalidMLDSAProof();
+
+        passNonce[tokenId]++;
+        address previousOwner = _ownerOf[tokenId];
+        delete tokenOfOwner[previousOwner];
+        _ownerOf[tokenId] = newOwner;
+        tokenOfOwner[newOwner] = tokenId;
+
+        emit Transfer(previousOwner, newOwner, tokenId);
+        emit WalletLinked(tokenId, previousOwner, newOwner);
+    }
+
+    // ---- Personal Recovery (SLH-DSA-SHA2-128s via `...0101`) ----
+
+    function setRecoveryKeyDigest(uint256 tokenId, bytes32 slhDsaRecoveryHash, uint64 nonce)
+        public
+        view
+        returns (bytes32)
+    {
+        return keccak256(
+            abi.encodePacked(
+                "SIGILPASS_SET_RECOVERY_V1",
+                block.chainid,
+                address(this),
+                tokenId,
+                passData[tokenId].mlDsaKeyHash,
+                slhDsaRecoveryHash,
+                nonce
+            )
+        );
+    }
+
+    /// @notice Binds a recovery key to the signer's pass. This works once: if the ML-DSA-65 key
+    ///         could replace the recovery key, whoever stole it could lock the holder out. To
+    ///         change it later, pass `nextRecoveryHash` to `rotateKeyWithSLHDSA`.
+    function setRecoveryKey(
+        bytes32 slhDsaRecoveryHash,
+        bytes calldata mlDsaPubKey,
+        bytes calldata mlDsaSig
+    ) external returns (uint256 tokenId) {
+        if (slhDsaRecoveryHash == bytes32(0)) revert ZeroRecoveryHash();
+        tokenId = _passOfKey(mlDsaPubKey);
+        if (recoveryHashOf[tokenId] != bytes32(0)) revert RecoveryAlreadySet();
+
+        bytes32 digest = setRecoveryKeyDigest(tokenId, slhDsaRecoveryHash, passNonce[tokenId]);
+        if (!XLayerPQ.verifyMLDSA65(mlDsaPubKey, mlDsaSig, digest)) revert InvalidMLDSAProof();
+
+        passNonce[tokenId]++;
+        recoveryHashOf[tokenId] = slhDsaRecoveryHash;
+        emit RecoveryKeySet(tokenId, slhDsaRecoveryHash);
+    }
+
+    function rotateKeyDigest(uint256 tokenId, bytes32 newKeyHash, bytes32 nextRecoveryHash, uint64 nonce)
+        public
+        view
+        returns (bytes32)
+    {
+        return keccak256(
+            abi.encodePacked(
+                "SIGILPASS_ROTATE_KEY_V1",
+                block.chainid,
+                address(this),
+                tokenId,
+                passData[tokenId].mlDsaKeyHash,
+                newKeyHash,
+                nextRecoveryHash,
+                nonce
+            )
+        );
+    }
+
+    /**
+     * @notice Replaces a pass's lost or stolen ML-DSA-65 key using its SLH-DSA recovery key.
+     * @dev Both keys sign the same digest. The recovery key authorizes the change, and the new
+     *      key proves it exists, so nobody can tie a stranger's key to their own pass.
+     * @param nextRecoveryHash Replacement recovery key hash, or zero to keep the current one.
+     */
+    function rotateKeyWithSLHDSA(
+        uint256 tokenId,
+        bytes32 nextRecoveryHash,
+        bytes calldata newMlDsaPubKey,
+        bytes calldata newMlDsaSig,
+        bytes calldata slhDsaPubKey,
+        bytes calldata slhDsaSig
+    ) external {
+        if (_ownerOf[tokenId] == address(0)) revert TokenDoesNotExist();
+        bytes32 recoveryHash = recoveryHashOf[tokenId];
+        if (recoveryHash == bytes32(0)) revert NoRecoveryKey();
+        if (XLayerPQ.keyFingerprint(slhDsaPubKey) != recoveryHash) revert WrongRecoveryKey();
+
+        bytes32 newKeyHash = XLayerPQ.keyFingerprint(newMlDsaPubKey);
+        if (tokenOfKeyHash[newKeyHash] != 0) revert KeyAlreadyBound();
+        if (retiredKey[newKeyHash]) revert KeyRetired();
+
+        bytes32 digest = rotateKeyDigest(tokenId, newKeyHash, nextRecoveryHash, passNonce[tokenId]);
+        if (!XLayerPQ.verifySLHDSA128s(slhDsaPubKey, digest, slhDsaSig)) revert InvalidSLHDSAProof();
+        if (!XLayerPQ.verifyMLDSA65(newMlDsaPubKey, newMlDsaSig, digest)) revert InvalidMLDSAProof();
+
+        passNonce[tokenId]++;
+        bytes32 oldKeyHash = passData[tokenId].mlDsaKeyHash;
+        delete tokenOfKeyHash[oldKeyHash];
+        retiredKey[oldKeyHash] = true;
+        tokenOfKeyHash[newKeyHash] = tokenId;
+        passData[tokenId].mlDsaKeyHash = newKeyHash;
+        if (nextRecoveryHash != bytes32(0)) {
+            recoveryHashOf[tokenId] = nextRecoveryHash;
+            emit RecoveryKeySet(tokenId, nextRecoveryHash);
+        }
+        emit PassKeyRotated(tokenId, oldKeyHash, newKeyHash);
+    }
+
+    function _passOfKey(bytes calldata mlDsaPubKey) private view returns (uint256 tokenId) {
+        tokenId = tokenOfKeyHash[XLayerPQ.keyFingerprint(mlDsaPubKey)];
+        if (tokenId == 0) revert TokenDoesNotExist();
     }
 
     // ---- Fully On-Chain SVG Metadata ----
@@ -333,40 +501,56 @@ contract SigilPassSBT is IERC5192 {
         }
     }
 
-    function _curve(int256[] memory sine, Ring memory ring) private pure returns (string memory) {
-        bytes memory out = new bytes(STEPS * 10); // each point is at most "-960 -960 "
-        uint256 len;
-        for (uint256 k = 0; k < STEPS; k++) {
-            int256 r = _radiusAt(sine, ring, k);
-            if (k != 0) out[len++] = " ";
-            len = _writeInt(out, len, (r * sine[(k + 60) % STEPS]) / 1e11);
-            out[len++] = " ";
-            len = _writeInt(out, len, (r * sine[k]) / 1e11);
-        }
+    /// @dev Writes the ring's points straight into one buffer. For each step k:
+    ///      r = radius * 1e7 + swing * (mix * sin(lobes * k + phase) + (1000 - mix) * sin(cross * k))
+    ///      x = r * cos(k) / 1e11, y = r * sin(k) / 1e11, rounded toward zero.
+    function _curve(int256[] memory sine, Ring memory ring) private pure returns (string memory out) {
         assembly ("memory-safe") {
-            mstore(out, len)
-        }
-        return string(out);
-    }
+            // Appends a whole number between -999 and 999, returning the next free position.
+            function writeInt(at, value) -> next {
+                if slt(value, 0) {
+                    mstore8(at, 45)
+                    at := add(at, 1)
+                    value := sub(0, value)
+                }
+                if gt(value, 99) {
+                    mstore8(at, add(48, div(value, 100)))
+                    at := add(at, 1)
+                }
+                if gt(value, 9) {
+                    mstore8(at, add(48, mod(div(value, 10), 10)))
+                    at := add(at, 1)
+                }
+                mstore8(at, add(48, mod(value, 10)))
+                next := add(at, 1)
+            }
 
-    /// @dev Distance from the centre at step `k`, scaled by 1e7.
-    function _radiusAt(int256[] memory sine, Ring memory ring, uint256 k) private pure returns (int256) {
-        int256 main = ring.mix * sine[(ring.lobes * k + ring.phase) % STEPS];
-        int256 second = (1000 - ring.mix) * sine[(ring.cross * k) % STEPS];
-        return ring.radius * 1e7 + ring.swing * (main + second);
-    }
+            let table := add(sine, 32)
+            let swing := mload(add(ring, 0x20))
+            let lobes := mload(add(ring, 0x60))
+            let cross := mload(add(ring, 0x80))
+            let mix := mload(add(ring, 0xa0))
+            let phase := mload(add(ring, 0xc0))
 
-    /// @dev Writes a whole number between -999 and 999 and returns the new length.
-    function _writeInt(bytes memory out, uint256 at, int256 value) private pure returns (uint256) {
-        if (value < 0) {
-            out[at++] = "-";
-            value = -value;
+            out := mload(0x40)
+            let at := add(out, 32)
+            for { let k := 0 } lt(k, 240) { k := add(k, 1) } {
+                let r := add(
+                    mul(mix, mload(add(table, shl(5, mod(add(mul(lobes, k), phase), 240))))),
+                    mul(sub(1000, mix), mload(add(table, shl(5, mod(mul(cross, k), 240)))))
+                )
+                r := add(mul(mload(ring), 10000000), mul(swing, r))
+                if k {
+                    mstore8(at, 32)
+                    at := add(at, 1)
+                }
+                at := writeInt(at, sdiv(mul(r, mload(add(table, shl(5, mod(add(k, 60), 240))))), 100000000000))
+                mstore8(at, 32)
+                at := writeInt(add(at, 1), sdiv(mul(r, mload(add(table, shl(5, k)))), 100000000000))
+            }
+            mstore(out, sub(sub(at, out), 32))
+            mstore(0x40, and(add(at, 63), not(31)))
         }
-        uint256 v = uint256(value);
-        if (v >= 100) out[at++] = bytes1(uint8(48 + v / 100));
-        if (v >= 10) out[at++] = bytes1(uint8(48 + (v / 10) % 10));
-        out[at++] = bytes1(uint8(48 + v % 10));
-        return at;
     }
 
     function _drawRing(string memory id, int256[] memory sine, Ring memory ring)
@@ -440,31 +624,39 @@ contract SigilPassSBT is IERC5192 {
         return string(buffer);
     }
 
-    function _base64(bytes memory data) internal pure returns (string memory) {
+    /// @dev Standard padded base64, three bytes at a time.
+    function _base64(bytes memory data) internal pure returns (string memory result) {
         bytes memory table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        uint256 len = data.length;
-        if (len == 0) return "";
-        uint256 encodedLen = 4 * ((len + 2) / 3);
-        bytes memory result = new bytes(encodedLen);
-        uint256 i = 0;
-        uint256 j = 0;
-        while (i < len) {
-            uint256 a = uint8(data[i++]);
-            uint256 b = i < len ? uint8(data[i++]) : 0;
-            uint256 c = i < len ? uint8(data[i++]) : 0;
-            uint256 triple = (a << 16) | (b << 8) | c;
-            result[j++] = table[(triple >> 18) & 0x3F];
-            result[j++] = table[(triple >> 12) & 0x3F];
-            result[j++] = table[(triple >> 6) & 0x3F];
-            result[j++] = table[triple & 0x3F];
+        assembly ("memory-safe") {
+            result := mload(0x40)
+            let len := mload(data)
+            let encodedLen := shl(2, div(add(len, 2), 3))
+            let out := add(result, 32)
+            mstore(0x40, and(add(add(out, encodedLen), 63), not(31)))
+            mstore(result, encodedLen)
+
+            // Table lookups read one byte: mload(tableBase + i) ends on character i.
+            let tableBase := add(table, 1)
+            let end := add(data, len)
+            // Bytes past the end must read as zero for the last group.
+            let tail := add(add(data, 32), len)
+            let saved := mload(tail)
+            mstore(tail, 0)
+            for { let ptr := data } lt(ptr, end) { ptr := add(ptr, 3) } {
+                let group := mload(add(ptr, 3))
+                mstore8(out, mload(add(tableBase, and(shr(18, group), 63))))
+                mstore8(add(out, 1), mload(add(tableBase, and(shr(12, group), 63))))
+                mstore8(add(out, 2), mload(add(tableBase, and(shr(6, group), 63))))
+                mstore8(add(out, 3), mload(add(tableBase, and(group, 63))))
+                out := add(out, 4)
+            }
+            mstore(tail, saved)
+
+            let rest := mod(len, 3)
+            if rest {
+                mstore8(sub(out, 1), 61)
+                if eq(rest, 1) { mstore8(sub(out, 2), 61) }
+            }
         }
-        uint256 mod = len % 3;
-        if (mod == 1) {
-            result[encodedLen - 1] = "=";
-            result[encodedLen - 2] = "=";
-        } else if (mod == 2) {
-            result[encodedLen - 1] = "=";
-        }
-        return string(result);
     }
 }

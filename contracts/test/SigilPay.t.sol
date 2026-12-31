@@ -689,4 +689,216 @@ contract SigilPayTest is Test {
         (bool invOk, , ) = vault.checkAccountingInvariant(cid);
         assertTrue(invOk);
     }
+
+    // ---- SigilPass: wallet linking and SLH-DSA recovery ----
+
+    address internal okxWallet = address(0xD001);
+
+    function _mintPass(string memory label, address to) internal returns (uint256 tokenId, bytes memory pk) {
+        pk = _makeMlPk(label);
+        tokenId = sbt.mintWithProof(to, pk, _signMl(pk, sbt.mintDigest(to, keccak256(pk))));
+    }
+
+    function _setRecovery(uint256 tokenId, bytes memory pk, bytes memory slhPk) internal {
+        bytes32 h = keccak256(slhPk);
+        sbt.setRecoveryKey(h, pk, _signMl(pk, sbt.setRecoveryKeyDigest(tokenId, h, sbt.passNonce(tokenId))));
+    }
+
+    function test_LinkWalletMovesPassAndStaysSoulbound() public {
+        (uint256 id, bytes memory pk) = _mintPass("LINK", alice);
+        bytes memory sig = _signMl(pk, sbt.linkWalletDigest(id, okxWallet, 0));
+
+        // Anyone may submit it, such as the relayer.
+        vm.prank(bob);
+        assertEq(sbt.linkWallet(okxWallet, pk, sig), id);
+
+        assertEq(sbt.ownerOf(id), okxWallet);
+        assertEq(sbt.tokenOfOwner(okxWallet), id);
+        assertEq(sbt.balanceOf(alice), 0);
+        assertFalse(sbt.hasPass(alice));
+        assertEq(sbt.passNonce(id), 1);
+        assertEq(sbt.tokenOfKeyHash(keccak256(pk)), id);
+        assertTrue(sbt.locked(id));
+
+        vm.startPrank(okxWallet);
+        vm.expectRevert(SigilPassSBT.SoulboundTransferBlocked.selector);
+        sbt.transferFrom(okxWallet, bob, id);
+        vm.expectRevert(SigilPassSBT.SoulboundTransferBlocked.selector);
+        sbt.safeTransferFrom(okxWallet, bob, id);
+        vm.expectRevert(SigilPassSBT.SoulboundTransferBlocked.selector);
+        sbt.safeTransferFrom(okxWallet, bob, id, "");
+        vm.expectRevert(SigilPassSBT.SoulboundTransferBlocked.selector);
+        sbt.approve(bob, id);
+        vm.expectRevert(SigilPassSBT.SoulboundTransferBlocked.selector);
+        sbt.setApprovalForAll(bob, true);
+        vm.stopPrank();
+    }
+
+    function test_LinkWalletRefusesReplay() public {
+        (uint256 id, bytes memory pk) = _mintPass("LINK_REPLAY", alice);
+        bytes memory toOkx = _signMl(pk, sbt.linkWalletDigest(id, okxWallet, 0));
+        sbt.linkWallet(okxWallet, pk, toOkx);
+        sbt.linkWallet(bob, pk, _signMl(pk, sbt.linkWalletDigest(id, bob, 1)));
+
+        // okxWallet is free again, but the first signature was for nonce 0.
+        vm.expectRevert(SigilPassSBT.InvalidMLDSAProof.selector);
+        sbt.linkWallet(okxWallet, pk, toOkx);
+        assertEq(sbt.ownerOf(id), bob);
+    }
+
+    function test_LinkWalletRefusesBadInput() public {
+        (uint256 id, bytes memory pk) = _mintPass("LINK_A", alice);
+        (, bytes memory otherPk) = _mintPass("LINK_B", bob);
+
+        bytes memory toBob = _signMl(pk, sbt.linkWalletDigest(id, bob, 0));
+        vm.expectRevert(SigilPassSBT.AlreadyHasPass.selector);
+        sbt.linkWallet(bob, pk, toBob);
+
+        vm.expectRevert(SigilPassSBT.ZeroAddress.selector);
+        sbt.linkWallet(address(0), pk, toBob);
+
+        // A signature naming one address can't be used for another.
+        vm.expectRevert(SigilPassSBT.InvalidMLDSAProof.selector);
+        sbt.linkWallet(okxWallet, pk, toBob);
+
+        bytes memory sig = _signMl(pk, sbt.linkWalletDigest(id, okxWallet, 0));
+        sig[5] ^= 0x01;
+        vm.expectRevert(SigilPassSBT.InvalidMLDSAProof.selector);
+        sbt.linkWallet(okxWallet, pk, sig);
+
+        // Another pass holder's key can't move this pass.
+        bytes memory forged = _signMl(otherPk, sbt.linkWalletDigest(id, okxWallet, 0));
+        vm.expectRevert(SigilPassSBT.InvalidMLDSAProof.selector);
+        sbt.linkWallet(okxWallet, otherPk, forged);
+
+        bytes memory strangerPk = _makeMlPk("NO_PASS");
+        vm.expectRevert(SigilPassSBT.TokenDoesNotExist.selector);
+        sbt.linkWallet(okxWallet, strangerPk, sig);
+
+        assertEq(sbt.ownerOf(id), alice);
+        assertEq(sbt.passNonce(id), 0);
+    }
+
+    function test_SetRecoveryKeyOnlyOnceAndOnlyBySigner() public {
+        (uint256 id, bytes memory pk) = _mintPass("RECOVERY_SET", alice);
+        bytes32 h = keccak256(_makeSlhPk("PAPER"));
+
+        vm.expectRevert(SigilPassSBT.ZeroRecoveryHash.selector);
+        sbt.setRecoveryKey(bytes32(0), pk, "");
+
+        bytes memory bad = _signMl(pk, sbt.setRecoveryKeyDigest(id, h, 1)); // wrong nonce
+        vm.expectRevert(SigilPassSBT.InvalidMLDSAProof.selector);
+        sbt.setRecoveryKey(h, pk, bad);
+
+        _setRecovery(id, pk, _makeSlhPk("PAPER"));
+        assertEq(sbt.recoveryHashOf(id), h);
+
+        // A thief holding the ML-DSA key can't swap in their own recovery key.
+        bytes32 thief = keccak256(_makeSlhPk("THIEF_PAPER"));
+        bytes memory sig = _signMl(pk, sbt.setRecoveryKeyDigest(id, thief, 1));
+        vm.expectRevert(SigilPassSBT.RecoveryAlreadySet.selector);
+        sbt.setRecoveryKey(thief, pk, sig);
+        assertEq(sbt.recoveryHashOf(id), h);
+    }
+
+    function test_RotateKeyWithSLHDSARetiresOldKey() public {
+        (uint256 id, bytes memory oldPk) = _mintPass("OLD", alice);
+        bytes memory paper = _makeSlhPk("PAPER");
+        bytes memory newPk = _makeMlPk("NEW");
+        bytes32 nextPaper = keccak256(_makeSlhPk("NEXT_PAPER"));
+        _setRecovery(id, oldPk, paper);
+
+        bytes32 digest = sbt.rotateKeyDigest(id, keccak256(newPk), nextPaper, 1);
+        vm.prank(bob);
+        sbt.rotateKeyWithSLHDSA(id, nextPaper, newPk, _signMl(newPk, digest), paper, _signSlh(paper, digest));
+
+        (bytes32 keyHash,, uint32 txCount,) = sbt.passData(id);
+        assertEq(keyHash, keccak256(newPk));
+        assertEq(txCount, 1);
+        assertEq(sbt.tokenOfKeyHash(keccak256(newPk)), id);
+        assertEq(sbt.tokenOfKeyHash(keccak256(oldPk)), 0);
+        assertEq(sbt.recoveryHashOf(id), nextPaper);
+        assertEq(sbt.ownerOf(id), alice);
+
+        // The old key can no longer act for this pass, or get a new one.
+        bytes memory sig = _signMl(oldPk, sbt.linkWalletDigest(id, okxWallet, 2));
+        vm.expectRevert(SigilPassSBT.TokenDoesNotExist.selector);
+        sbt.linkWallet(okxWallet, oldPk, sig);
+        sig = _signMl(oldPk, sbt.mintDigest(bob, keccak256(oldPk)));
+        vm.expectRevert(SigilPassSBT.KeyRetired.selector);
+        sbt.mintWithProof(bob, oldPk, sig);
+        vm.prank(address(vault));
+        assertEq(sbt.mintFromVault(bob, keccak256(oldPk), SigilPassSBT.Tier.CITIZEN), 0);
+        assertFalse(sbt.hasPass(bob));
+
+        // The new key can.
+        sbt.linkWallet(okxWallet, newPk, _signMl(newPk, sbt.linkWalletDigest(id, okxWallet, 2)));
+        assertEq(sbt.ownerOf(id), okxWallet);
+
+        // The replaced paper key no longer works.
+        bytes memory thirdPk = _makeMlPk("THIRD");
+        digest = sbt.rotateKeyDigest(id, keccak256(thirdPk), bytes32(0), 3);
+        bytes memory mlSig = _signMl(thirdPk, digest);
+        bytes memory slhSig = _signSlh(paper, digest);
+        vm.expectRevert(SigilPassSBT.WrongRecoveryKey.selector);
+        sbt.rotateKeyWithSLHDSA(id, bytes32(0), thirdPk, mlSig, paper, slhSig);
+    }
+
+    function test_RotateKeyRefusesBadInputAndReplay() public {
+        (uint256 id, bytes memory pk) = _mintPass("ROT_OLD", alice);
+        (, bytes memory bobPk) = _mintPass("ROT_BOB", bob);
+        bytes memory paper = _makeSlhPk("PAPER");
+        bytes memory newPk = _makeMlPk("ROT_NEW");
+
+        bytes32 digest = sbt.rotateKeyDigest(id, keccak256(newPk), bytes32(0), 1);
+        bytes memory mlSig = _signMl(newPk, digest);
+        bytes memory slhSig = _signSlh(paper, digest);
+
+        vm.expectRevert(SigilPassSBT.NoRecoveryKey.selector);
+        sbt.rotateKeyWithSLHDSA(id, bytes32(0), newPk, mlSig, paper, slhSig);
+        _setRecovery(id, pk, paper);
+
+        vm.expectRevert(SigilPassSBT.TokenDoesNotExist.selector);
+        sbt.rotateKeyWithSLHDSA(99, bytes32(0), newPk, mlSig, paper, slhSig);
+
+        bytes memory badSlh = _signSlh(paper, digest);
+        badSlh[3] ^= 0x01;
+        vm.expectRevert(SigilPassSBT.InvalidSLHDSAProof.selector);
+        sbt.rotateKeyWithSLHDSA(id, bytes32(0), newPk, mlSig, paper, badSlh);
+
+        bytes memory badMl = _signMl(newPk, digest);
+        badMl[3] ^= 0x01;
+        vm.expectRevert(SigilPassSBT.InvalidMLDSAProof.selector);
+        sbt.rotateKeyWithSLHDSA(id, bytes32(0), newPk, badMl, paper, slhSig);
+
+        // Both keys signed "keep the recovery key", so a submitter can't change it.
+        vm.expectRevert(SigilPassSBT.InvalidSLHDSAProof.selector);
+        sbt.rotateKeyWithSLHDSA(id, keccak256("attacker"), newPk, mlSig, paper, slhSig);
+
+        vm.expectRevert(SigilPassSBT.KeyAlreadyBound.selector);
+        sbt.rotateKeyWithSLHDSA(id, bytes32(0), bobPk, mlSig, paper, slhSig);
+
+        sbt.rotateKeyWithSLHDSA(id, bytes32(0), newPk, mlSig, paper, slhSig);
+        assertEq(sbt.recoveryHashOf(id), keccak256(paper));
+
+        // Replay, and rotating back to a retired key.
+        vm.expectRevert(SigilPassSBT.KeyAlreadyBound.selector);
+        sbt.rotateKeyWithSLHDSA(id, bytes32(0), newPk, mlSig, paper, slhSig);
+        digest = sbt.rotateKeyDigest(id, keccak256(pk), bytes32(0), 2);
+        mlSig = _signMl(pk, digest);
+        slhSig = _signSlh(paper, digest);
+        vm.expectRevert(SigilPassSBT.KeyRetired.selector);
+        sbt.rotateKeyWithSLHDSA(id, bytes32(0), pk, mlSig, paper, slhSig);
+    }
+
+    function test_SignaturesDoNotCrossContracts() public {
+        (uint256 id, bytes memory pk) = _mintPass("DOMAIN", alice);
+        SigilPassSBT other = new SigilPassSBT();
+        other.mintWithProof(alice, pk, _signMl(pk, other.mintDigest(alice, keccak256(pk))));
+
+        bytes memory sig = _signMl(pk, other.linkWalletDigest(id, okxWallet, 0));
+        vm.expectRevert(SigilPassSBT.InvalidMLDSAProof.selector);
+        sbt.linkWallet(okxWallet, pk, sig);
+        other.linkWallet(okxWallet, pk, sig);
+    }
 }

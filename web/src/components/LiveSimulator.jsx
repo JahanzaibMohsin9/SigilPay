@@ -3,12 +3,11 @@ import { ArrowRight, Check, LoaderCircle, Play, X } from "lucide-react";
 import { keccak256, toUtf8Bytes, getBytes, formatUnits } from "ethers";
 import { generateMLDSA65, signMLDSA65 } from "../lib/pq.js";
 import { generateSLHAsync, signSLHAsync } from "../lib/slhAsync.js";
-import { DEPLOYED, addressExplorerLink, verifyMLDSA65OnChain, verifySLHDSAOnChain } from "../lib/xlayer.js";
+import { verifyMLDSA65OnChain, verifySLHDSAOnChain } from "../lib/xlayer.js";
 import { computeCommercialFeeSplit, computeProRataRefunds } from "../lib/merkle.js";
 import { wavePaths } from "../lib/sigil.js";
-import { amountText, loadCampaign } from "../lib/live.js";
-import { useLive } from "../lib/useLive.js";
 import { k, t } from "../lib/i18n.js";
+import OnchainPulse from "./OnchainPulse.jsx";
 import {
   Button,
   Notice,
@@ -119,7 +118,6 @@ export default function LiveSimulator({ identity, onNavigate }) {
   const [attackBusy, setAttackBusy] = useState("");
   const [demo, setDemo] = useState({ running: false, done: [], error: "" });
   const demoRef = useRef(null);
-  const drop = useLive(() => loadCampaign(DEPLOYED.demoCampaignId), []).data;
 
   const proof = proofs[scheme];
   const isCold = scheme === "slh";
@@ -270,6 +268,7 @@ export default function LiveSimulator({ identity, onNavigate }) {
 
   return (
     <>
+      <OnchainPulse />
       <section className="hero">
         <Waves />
         <div className="hero-inner">
@@ -348,47 +347,6 @@ export default function LiveSimulator({ identity, onNavigate }) {
       </section>
 
       <div className="page">
-        {drop && (
-          <section className="panel live-drop">
-            <div>
-              <h2>{drop.title}</h2>
-              <p>
-                {drop.vouchersLeft > 0 && !drop.frozen
-                  ? t("Live on X Layer now. Claim one with no wallet and no gas.")
-                  : t("Live on X Layer now. Every voucher has been claimed.")}
-              </p>
-            </div>
-            <dl className="totals">
-              <div>
-                <dt>{t("Each voucher")}</dt>
-                <dd>
-                  {amountText(drop.voucherAmount, drop.decimals)} {drop.symbol}
-                </dd>
-              </div>
-              <div>
-                <dt>{t("Vouchers left")}</dt>
-                <dd>{drop.vouchersLeft}</dd>
-              </div>
-              <div>
-                <dt>{t("Claimed")}</dt>
-                <dd>{drop.claimCount}</dd>
-              </div>
-              <div>
-                <dt>{t("Payments")}</dt>
-                <dd>{drop.redemptionCount}</dd>
-              </div>
-            </dl>
-            <div className="actions">
-              <Button variant="primary" onClick={() => onNavigate("claim")}>
-                {t("Claim a voucher")}
-              </Button>
-              <a className="btn" href={addressExplorerLink(DEPLOYED.vaultAddress)} target="_blank" rel="noreferrer">
-                {t("View the vault on OKLink")}
-              </a>
-            </div>
-          </section>
-        )}
-
         <section ref={demoRef} className="section demo">
           <SectionHead
             title={t("One pool, start to finish")}

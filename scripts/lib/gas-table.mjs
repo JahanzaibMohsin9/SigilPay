@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { EXPLORER, ROOT } from "./sigil.mjs";
+import { CHAIN_ID, EXPLORER, ROOT } from "./sigil.mjs";
 
 const START = "<!-- mainnet:start -->";
 const END = "<!-- mainnet:end -->";
@@ -12,13 +12,14 @@ export function writeGasTable(steps, manifest) {
   if (!text.includes(START) || !text.includes(END)) throw new Error("README.md has lost its mainnet markers.");
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
   const address = (at) => `[\`${at}\`](${EXPLORER}/address/${at})`;
+  const source = (at) => `[Sourcify](https://repo.sourcify.dev/${CHAIN_ID}/${at})`;
   const lines = [
     START,
     "",
-    "| Contract | Address |",
-    "| --- | --- |",
-    `| SigilVault | ${address(manifest.vaultAddress)} |`,
-    `| SigilPassSBT | ${address(manifest.sbtAddress)} |`,
+    "| Contract | Address | Verified source |",
+    "| --- | --- | --- |",
+    `| SigilVault | ${address(manifest.vaultAddress)} | ${source(manifest.vaultAddress)} |`,
+    `| SigilPassSBT | ${address(manifest.sbtAddress)} | ${source(manifest.sbtAddress)} |`,
     "",
     `Campaign No. ${manifest.demoCampaignId} is open to everyone. The access code is \`${manifest.demoAccessCode}\`.`,
     "",

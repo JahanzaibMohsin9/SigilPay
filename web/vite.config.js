@@ -11,10 +11,10 @@ export default defineConfig({
     sourcemap: false,
     rollupOptions: {
       output: {
-        manualChunks: {
-          react: ["react", "react-dom"],
-          ethers: ["ethers"],
-          pqc: ["@noble/post-quantum", "@noble/hashes"],
+        manualChunks(id) {
+          if (id.includes("node_modules/react")) return "react";
+          if (id.includes("node_modules/ethers")) return "ethers";
+          if (id.includes("node_modules/@noble")) return "pqc";
         },
       },
     },

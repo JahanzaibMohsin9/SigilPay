@@ -15,6 +15,12 @@ contract SigilPassHarness is SigilPassSBT {
             : (tier == Tier.MERCHANT ? "Verified merchant" : "Citizen");
         return _cardSvg(tokenId, owner, PassData(keyHash, 0, txCount, tier), label);
     }
+
+    function base64(bytes memory data) external pure returns (string memory encoded, bytes memory after_) {
+        // Fresh memory right after the input, so writes past either end would show up.
+        after_ = abi.encodePacked(keccak256(data));
+        encoded = _base64(data);
+    }
 }
 
 /// @dev The web app previews this card with its own copy of the drawing code. Both test suites
@@ -47,6 +53,13 @@ contract SigilPassCardTest is Test {
         uint256 used = before - gasleft();
         emit log_named_uint("tokenURI gas", used);
         emit log_named_uint("tokenURI bytes", bytes(uri).length);
-        assertLt(used, 25_000_000);
+        assertLt(used, 4_000_000);
+    }
+
+    function testFuzz_Base64MatchesReference(bytes memory data) public {
+        SigilPassHarness pass = new SigilPassHarness();
+        (string memory encoded, bytes memory after_) = pass.base64(data);
+        assertEq(encoded, vm.toBase64(data));
+        assertEq(after_, abi.encodePacked(keccak256(data)));
     }
 }

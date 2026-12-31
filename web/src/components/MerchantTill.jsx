@@ -1,26 +1,27 @@
 import React, { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
 import { Delete, PenLine, QrCode } from "lucide-react";
-import { keccak256, toUtf8Bytes, getBytes, parseUnits, formatUnits, isAddress } from "ethers";
+import { keccak256, getBytes, parseUnits, isAddress, formatUnits } from "ethers";
 import { signMLDSA65, verifyMLDSA65Local } from "../lib/pq.js";
 import { computeRedeemDigest, computeVoucherId } from "../lib/contracts.js";
 import { computeCommercialFeeSplit } from "../lib/merkle.js";
 import { verifyMLDSA65OnChain, DEPLOYED } from "../lib/xlayer.js";
-import { Button, Field, Notice, PageHead, SectionHead, Sigil, Tag, friendlyError, nextPaint, useToast } from "./ui.jsx";
+import { LIVE, amountText, billNumber, loadCampaign, loadVoucher, read, send } from "../lib/live.js";
+import { useLive } from "../lib/useLive.js";
+import { t } from "../lib/i18n.js";
+import { Button, Field, Notice, PageHead, SectionHead, Sigil, Tag, TxLink, friendlyError, nextPaint, useToast } from "./ui.jsx";
 
 const KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "0", "back"];
-const AMOUNT_PATTERN = /^\d{0,6}(\.\d{0,2})?$/;
+const DEMO_VAULT = "0x0000000000000000000000000000000000005161";
+/** The relayer takes this many bills in one transaction. */
+const BATCH = 8;
 
-const money = (units) => {
-  const [whole, cents = ""] = formatUnits(units, 6).split(".");
-  return `$${Number(whole).toLocaleString("en-US")}.${cents.padEnd(2, "0")}`;
-};
-
-export default function MerchantTill({ identity }) {
+export default function MerchantTill({ identity, wallet }) {
   const [merchantName, setMerchantName] = useState("X Layer Espresso & Mart");
   const [merchantAddr, setMerchantAddr] = useState("0x70586BeEB7b7Aa2e7966DF9c8493C6CbFd75C625");
-  const [amount, setAmount] = useState("12.50");
-  const [offline, setOffline] = useState(true);
+  const [campaignId, setCampaignId] = useState(String(DEPLOYED.demoCampaignId || 1));
+  const [amount, setAmount] = useState(LIVE ? "" : "12.50");
+  const [offline, setOffline] = useState(!LIVE);
   const [bill, setBill] = useState(null);
   const [billQr, setBillQr] = useState("");
   const [queue, setQueue] = useState([]);
@@ -29,10 +30,50 @@ export default function MerchantTill({ identity }) {
   const toast = useToast();
   const counterRef = useRef(null);
 
-  const gross = AMOUNT_PATTERN.test(amount) && /\d/.test(amount) ? parseUnits(amount.replace(/\.$/, "") || "0", 6) : 0n;
+  const id = campaignId.trim();
+  const shop = merchantAddr.trim();
+  const addrOk = isAddress(shop);
+  const pool = useLive(async () => {
+    if (!/^\d{1,18}$/.test(id)) return null;
+    const [campaign, voucher] = await Promise.all([loadCampaign(id), loadVoucher(id, identity.fingerprint)]);
+    const approved = campaign.openMerchants || (addrOk && (await read.vault.approvedMerchant(id, shop)));
+    return { campaign, voucher, approved };
+  }, [id, identity.fingerprint, shop]);
+
+  const unit = LIVE
+    ? { decimals: pool.data?.campaign.decimals ?? 18, symbol: pool.data?.campaign.symbol ?? "OKB", places: 6 }
+    : { decimals: 6, symbol: "USDT", places: 2 };
+  const money = (units) => {
+    if (LIVE) return `${amountText(units, unit.decimals, 8)} ${unit.symbol}`;
+    const [whole, cents = ""] = formatUnits(units, 6).split(".");
+    return `$${Number(whole).toLocaleString("en-US")}.${cents.padEnd(2, "0")}`;
+  };
+  const amountPattern = new RegExp(`^\\d{0,6}(\\.\\d{0,${unit.places}})?$`);
+
+  const gross =
+    amountPattern.test(amount) && /\d/.test(amount) ? parseUnits(amount.replace(/\.$/, "") || "0", unit.decimals) : 0n;
   const split = computeCommercialFeeSplit(gross, 50n);
-  const addrOk = isAddress(merchantAddr.trim());
-  const ready = queue.filter((q) => !q.settled && q.localVerified);
+  const voucher = pool.data?.voucher;
+  // The voucher moved on without this bill, for example because it was spent on another device.
+  const isStale = (q) => LIVE && !q.settled && q.voucherId === voucher?.voucherId && q.nonce < Number(voucher.nonce);
+  const open = queue.filter((q) => !q.settled && !isStale(q));
+  const queued = open.reduce((sum, q) => sum + BigInt(q.signedAmount || q.amount), 0n);
+  const left = voucher ? voucher.balance - queued : 0n;
+
+  let blocked = "";
+  if (LIVE) {
+    if (pool.error) blocked = friendlyError(pool.error);
+    else if (!pool.data) blocked = t("Reading the voucher from X Layer.");
+    else if (!voucher.active) blocked = t("This browser's key has no voucher here. Claim one first.");
+    else if (!pool.data.approved) blocked = t("This campaign hasn't approved that shop.");
+    else if (gross > left) blocked = t("That's more than the {amount} left on the voucher.", { amount: money(left > 0n ? left : 0n) });
+  }
+
+  // Payments spend a voucher in order, so a bill can only settle after the ones signed before it.
+  const good = open.filter((q) => q.localVerified).sort((a, b) => a.nonce - b.nonce);
+  const ready = LIVE
+    ? good.filter((q) => !open.some((other) => !other.localVerified && other.voucherId === q.voucherId && other.nonce < q.nonce))
+    : good;
 
   useEffect(() => {
     setBillQr("");
@@ -44,8 +85,13 @@ export default function MerchantTill({ identity }) {
     QRCode.toDataURL(JSON.stringify(bill), { width: 400, margin: 0 }).then(setBillQr).catch(() => {});
   }, [bill]);
 
+  // Bills are tied to one key's voucher, so a new key starts with an empty till.
+  useEffect(() => {
+    setBill(null);
+  }, [identity.fingerprint, id]);
+
   function editAmount(next) {
-    if (AMOUNT_PATTERN.test(next)) setAmount(next);
+    if (amountPattern.test(next)) setAmount(next);
   }
 
   function pressKey(key) {
@@ -54,70 +100,66 @@ export default function MerchantTill({ identity }) {
   }
 
   function handleCreateBill() {
-    if (gross <= 0n || !addrOk) return;
+    if (gross <= 0n || !addrOk || blocked) return;
     const code = String(Math.floor(100000 + Math.random() * 900000));
+    const voucherId = computeVoucherId(LIVE ? id : 1, identity.fingerprint);
+    const waiting = open.filter((q) => q.voucherId === voucherId).length;
     setBill({
       code,
-      billId: keccak256(toUtf8Bytes(`SIGIL_BILL::${code}::${Date.now()}`)),
+      billId: billNumber(code),
       merchantName,
-      merchantAddr: merchantAddr.trim(),
+      merchantAddr: shop,
       amount: gross.toString(),
-      nonce: queue.length,
+      voucherId,
+      nonce: Number(voucher?.nonce ?? queue.length) + (LIVE ? waiting : 0),
       deadline: Math.floor(Date.now() / 1000) + 86400,
     });
     setResult(null);
   }
 
-  async function handleCustomerSign() {
-    const voucherId = computeVoucherId(1, identity.fingerprint);
-    const vaultAddr = DEPLOYED.vaultAddress || "0x0000000000000000000000000000000000005161";
-    const digest = computeRedeemDigest({
-      vaultAddress: vaultAddr,
-      voucherId,
-      merchant: bill.merchantAddr,
-      amount: BigInt(bill.amount),
-      billId: bill.billId,
-      nonce: BigInt(bill.nonce),
-      deadline: BigInt(bill.deadline),
+  const digestOf = (item, value = item.amount) =>
+    computeRedeemDigest({
+      vaultAddress: DEPLOYED.vaultAddress || DEMO_VAULT,
+      voucherId: item.voucherId,
+      merchant: item.merchantAddr,
+      amount: BigInt(value),
+      billId: item.billId,
+      nonce: BigInt(item.nonce),
+      deadline: BigInt(item.deadline),
     });
-    const { signature } = signMLDSA65(digest, identity.secretKey);
+
+  async function handleCustomerSign() {
+    const digest = digestOf(bill);
+    const { signature, signatureHex } = signMLDSA65(digest, identity.secretKey);
     const item = {
       ...bill,
-      voucherId,
-      vaultAddr,
       digest,
       publicKey: identity.publicKey,
+      publicKeyHex: identity.publicKeyHex,
       signature,
+      signatureHex,
       sigilHash: keccak256(signature),
       localVerified: verifyMLDSA65Local(identity.publicKey, signature, digest),
       settled: false,
     };
     setQueue((prev) => [item, ...prev]);
     setBill(null);
-    if (offline) toast(`Bill ${item.code} signed and added to your bills.`);
-    else await settle([item]);
+    if (offline) toast(t("Bill {code} signed and added to your bills.", { code: item.code }));
+    // Anything signed earlier has to go first.
+    else await settle(LIVE ? [...ready, item] : [item]);
   }
 
-  /** Rewrites a queued bill to $1.00 so the local signature check can be seen catching it. */
+  /** Changes the amount on a signed bill, or puts it back, so the local check can be seen working. */
   function handleTamper(billId) {
     setQueue((prev) =>
       prev.map((item) => {
         if (item.billId !== billId) return item;
-        // A $1.00 bill needs a different target, or the edit would change nothing.
-        const altered = item.amount === "1000000" ? 2_000_000n : 1_000_000n;
-        const digest = computeRedeemDigest({
-          vaultAddress: item.vaultAddr,
-          voucherId: item.voucherId,
-          merchant: item.merchantAddr,
-          amount: altered,
-          billId: item.billId,
-          nonce: BigInt(item.nonce),
-          deadline: BigInt(item.deadline),
-        });
+        const altered = item.signedAmount ?? String(BigInt(item.amount) / 2n + 1n);
+        const digest = digestOf(item, altered);
         return {
           ...item,
-          signedAmount: item.amount,
-          amount: altered.toString(),
+          signedAmount: item.signedAmount ? undefined : item.amount,
+          amount: altered,
           digest,
           localVerified: verifyMLDSA65Local(item.publicKey, item.signature, digest),
         };
@@ -125,135 +167,217 @@ export default function MerchantTill({ identity }) {
     );
   }
 
+  const markSettled = (items, hash = "") => {
+    const ids = new Set(items.map((i) => i.billId));
+    setQueue((prev) => prev.map((q) => (ids.has(q.billId) ? { ...q, settled: true, hash } : q)));
+  };
+
   async function settle(items) {
     setSettling(true);
     setResult(null);
     await nextPaint();
+    const paid = [];
+    const hashes = [];
+    let failure = "";
     try {
-      let totalGross = 0n;
-      for (const item of items) {
-        const res = await verifyMLDSA65OnChain(item.publicKey, item.signature, getBytes(item.digest));
-        if (!res.valid) throw new Error(`X Layer refused bill ${item.code}.`);
-        totalGross += BigInt(item.amount);
+      if (LIVE) {
+        for (let i = 0; i < items.length; i += BATCH) {
+          const group = items.slice(i, i + BATCH);
+          const requests = group.map((b) => ({
+            voucherId: b.voucherId,
+            merchant: b.merchantAddr,
+            amount: BigInt(b.amount),
+            billId: b.billId,
+            nonce: b.nonce,
+            deadline: b.deadline,
+            mlDsaPubKey: b.publicKeyHex,
+            mlDsaSig: b.signatureHex,
+          }));
+          const { hash } = await send({
+            contract: "vault",
+            call: group.length === 1 ? "redeemVoucher" : "batchRedeemVouchers",
+            args: [group.length === 1 ? requests[0] : requests],
+            wallet,
+            onHash: (h) => setResult({ pending: h }),
+          });
+          markSettled(group, hash);
+          paid.push(...group);
+          hashes.push(hash);
+        }
+      } else {
+        for (const item of items) {
+          const res = await verifyMLDSA65OnChain(item.publicKey, item.signature, getBytes(item.digest));
+          if (!res.valid) throw new Error(t("X Layer refused bill {code}.", { code: item.code }));
+        }
+        markSettled(items);
+        paid.push(...items);
       }
-      const settledIds = new Set(items.map((i) => i.billId));
-      setQueue((prev) => prev.map((q) => (settledIds.has(q.billId) ? { ...q, settled: true } : q)));
-      // Fees are summed per bill, matching how the vault rounds each redemption.
-      const fee = items.reduce((a, i) => a + computeCommercialFeeSplit(BigInt(i.amount), 50n).fee, 0n);
-      setResult({ count: items.length, gross: totalGross, fee, net: totalGross - fee });
     } catch (err) {
-      setResult({ error: friendlyError(err) });
-    } finally {
-      setSettling(false);
+      failure = friendlyError(err);
     }
+    // Fees are worked out per bill, matching how the vault rounds each redemption.
+    const total = paid.reduce((sum, i) => sum + BigInt(i.amount), 0n);
+    const fee = paid.reduce((sum, i) => sum + computeCommercialFeeSplit(BigInt(i.amount), 50n).fee, 0n);
+    setResult({ error: failure, count: paid.length, gross: total, fee, net: total - fee, hashes });
+    if (LIVE) await pool.reload();
+    setSettling(false);
   }
+
+  const settleLabel = () => {
+    if (settling) return LIVE ? t("Settling on X Layer") : t("Checking with X Layer");
+    if (!ready.length) return t("Nothing to settle");
+    return ready.length === 1 ? t("Settle 1 bill") : t("Settle {count} bills", { count: ready.length });
+  };
 
   return (
     <div className="page">
       <PageHead
-        title="Merchant till"
+        title={t("Merchant till")}
         action={
           <button type="button" className="switch" role="switch" aria-checked={offline} onClick={() => setOffline((v) => !v)}>
-            <i /> Work offline
+            <i /> {t("Work offline")}
           </button>
         }
       >
         {offline
-          ? "No connection needed. Bills are checked here and settled later."
-          : "Each bill is checked with X Layer as soon as the customer signs."}
+          ? t("No connection needed. Bills are checked here and settled later.")
+          : LIVE
+            ? t("Each bill is paid on X Layer as soon as the customer signs.")
+            : t("Each bill is checked with X Layer as soon as the customer signs.")}
       </PageHead>
 
       <div className="till">
         <section className="panel register">
           <label className="amount">
-            <span>Amount in USDT</span>
+            <span>{t("Amount in {token}", { token: unit.symbol })}</span>
             <span className="amount-value">
-              <b aria-hidden="true">$</b>
+              {!LIVE && <b aria-hidden="true">$</b>}
               <input inputMode="decimal" value={amount} placeholder="0" onChange={(e) => editAmount(e.target.value)} />
             </span>
           </label>
           <div className="keypad">
-            {KEYS.map((k) => (
-              <button key={k} type="button" onClick={() => pressKey(k)} aria-label={k === "back" ? "Delete last digit" : k === "." ? "Decimal point" : k}>
-                {k === "back" ? <Delete size={22} /> : k}
+            {KEYS.map((key) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => pressKey(key)}
+                aria-label={key === "back" ? t("Delete last digit") : key === "." ? t("Decimal point") : key}
+              >
+                {key === "back" ? <Delete size={22} /> : key}
               </button>
             ))}
           </div>
           <dl className="totals">
             <div>
-              <dt>You receive</dt>
+              <dt>{t("You receive")}</dt>
               <dd>{money(split.merchantNet)}</dd>
             </div>
             <div>
-              <dt>Fee, 0.5%</dt>
+              <dt>{t("Fee, 0.5%")}</dt>
               <dd>{money(split.fee)}</dd>
             </div>
           </dl>
-          <Button variant="primary" className="btn-block" icon={QrCode} disabled={gross <= 0n || !addrOk} onClick={handleCreateBill}>
-            {bill ? "Replace bill" : "Create bill"}
+          <Button
+            variant="primary"
+            className="btn-block"
+            icon={QrCode}
+            disabled={gross <= 0n || !addrOk || !!blocked}
+            onClick={handleCreateBill}
+          >
+            {bill ? t("Replace bill") : t("Create bill")}
           </Button>
+          {blocked && <p className="care-note">{blocked}</p>}
           <details className="shop" open={!addrOk || undefined}>
             <summary>
-              Shop details <span>{merchantName}</span>
+              {t("Shop details")} <span>{merchantName}</span>
             </summary>
-            <Field label="Shop name">
+            <Field label={t("Shop name")}>
               <input className="input" value={merchantName} onChange={(e) => setMerchantName(e.target.value)} />
             </Field>
-            <Field label="Paid to" error={addrOk ? "" : "That isn't a valid X Layer address."}>
+            <Field label={t("Paid to")} error={addrOk ? "" : t("That isn't a valid address.")}>
               <input className="input code" spellCheck="false" value={merchantAddr} onChange={(e) => setMerchantAddr(e.target.value)} />
             </Field>
+            {LIVE && (
+              <Field label={t("Campaign number")}>
+                <input className="input" inputMode="numeric" value={campaignId} onChange={(e) => setCampaignId(e.target.value)} />
+              </Field>
+            )}
           </details>
         </section>
 
-        <section ref={counterRef} className="counter" aria-label="Customer's phone">
+        <section ref={counterRef} className="counter" aria-label={t("Customer's phone")}>
           <div className="phone">
             <div className="phone-screen">
               {bill ? (
                 <>
-                  <p className="phone-shop">{bill.merchantName || "Shop"}</p>
+                  <p className="phone-shop">{bill.merchantName || t("Shop")}</p>
                   <p className="phone-amount">{money(BigInt(bill.amount))}</p>
-                  {billQr ? <img src={billQr} alt={`QR code for bill ${bill.code}`} /> : <span className="qr-blank" />}
+                  {billQr ? <img src={billQr} alt={t("QR code for bill {code}", { code: bill.code })} /> : <span className="qr-blank" />}
                   <p className="phone-code">
-                    Bill {bill.code}
-                    <span>Valid for 24 hours</span>
+                    {t("Bill {code}", { code: bill.code })}
+                    <span>{t("Valid for 24 hours")}</span>
                   </p>
-                  <Button variant="primary" className="btn-block" icon={PenLine} onClick={handleCustomerSign}>
-                    Sign and pay
+                  <Button variant="primary" className="btn-block" icon={PenLine} disabled={settling} onClick={handleCustomerSign}>
+                    {t("Sign and pay")}
                   </Button>
                 </>
               ) : (
                 <div className="phone-idle">
-                  <Sigil hash={identity.fingerprint} size={132} label="Pattern drawn from the customer's key" />
-                  <strong>Ready to pay</strong>
-                  <p>{queue.length ? "Create another bill to go again." : "Create a bill and it appears here for the customer to sign."}</p>
+                  <Sigil hash={identity.fingerprint} size={132} label={t("Pattern drawn from the customer's key")} />
+                  <strong>{t("Ready to pay")}</strong>
+                  <p>
+                    {LIVE && voucher?.active
+                      ? t("{amount} left on this voucher.", { amount: money(left > 0n ? left : 0n) })
+                      : queue.length
+                        ? t("Create another bill to go again.")
+                        : t("Create a bill and it appears here for the customer to sign.")}
+                  </p>
                 </div>
               )}
             </div>
           </div>
-          <p className="counter-note">The customer&rsquo;s phone</p>
+          <p className="counter-note">{t("The customer's phone")}</p>
         </section>
       </div>
 
       <section className="section">
         <SectionHead
-          title="Bills"
+          title={t("Bills")}
           action={
-            <Button variant="primary" small busy={settling} disabled={ready.length === 0} onClick={() => settle(ready)}>
-              {settling ? "Checking with X Layer" : ready.length ? `Settle ${ready.length} ${ready.length === 1 ? "bill" : "bills"}` : "Nothing to settle"}
+            <Button variant="primary" small busy={settling} disabled={ready.length === 0 || settling} onClick={() => settle(ready)}>
+              {settleLabel()}
             </Button>
           }
         >
-          Change the amount on a signed bill and the till spots it, even with no connection.
+          {t("Change the amount on a signed bill and the till spots it, even with no connection.")}
         </SectionHead>
 
+        {result?.pending && (
+          <Notice title={t("Sent. Waiting for X Layer")}>
+            <TxLink hash={result.pending} />
+          </Notice>
+        )}
         {result?.error && (
-          <Notice tone="bad" title="Settlement stopped">
+          <Notice tone="bad" title={t("Settlement stopped")}>
             {result.error}
           </Notice>
         )}
-        {result && !result.error && (
-          <Notice tone="good" title={`X Layer accepted ${result.count} ${result.count === 1 ? "bill" : "bills"} worth ${money(result.gross)}`}>
-            {money(result.net)} to the shop and {money(result.fee)} in fees. This demo checks the signatures and doesn&rsquo;t move money.
+        {result?.count > 0 && (
+          <Notice
+            tone="good"
+            title={
+              LIVE
+                ? t("{amount} settled on X Layer", { amount: money(result.gross) })
+                : t("X Layer accepted {amount} in bills", { amount: money(result.gross) })
+            }
+          >
+            <p>{t("{net} to the shop and {fee} in fees.", { net: money(result.net), fee: money(result.fee) })}</p>
+            {!LIVE && <p>{t("This demo checks the signatures and doesn't move money.")}</p>}
+            {result.hashes.map((hash) => (
+              <p key={hash}>
+                <TxLink hash={hash} />
+              </p>
+            ))}
           </Notice>
         )}
 
@@ -262,39 +386,47 @@ export default function MerchantTill({ identity }) {
             <table className="bills">
               <thead>
                 <tr>
-                  <th>Bill</th>
-                  <th className="num">Amount</th>
-                  <th className="num">To shop</th>
-                  <th>Status</th>
+                  <th>{t("Bill")}</th>
+                  <th className="num">{t("Amount")}</th>
+                  <th className="num">{t("To shop")}</th>
+                  <th>{t("Status")}</th>
                   <th>
-                    <span className="sr-only">Test</span>
+                    <span className="sr-only">{t("Test")}</span>
                   </th>
                 </tr>
               </thead>
               <tbody>
                 {queue.map((item) => (
                   <tr key={item.billId}>
-                    <td data-label="Bill">
+                    <td data-label={t("Bill")}>
                       <span className="bill-id">
                         <Sigil hash={item.sigilHash} size={36} tone={item.localVerified ? "green" : "red"} />
                         {item.code}
                       </span>
                     </td>
-                    <td data-label="Amount" className="num">
+                    <td data-label={t("Amount")} className="num">
                       {item.signedAmount && <s>{money(BigInt(item.signedAmount))}</s>} {money(BigInt(item.amount))}
                     </td>
-                    <td data-label="To shop" className="num">
-                      {item.localVerified ? money(computeCommercialFeeSplit(BigInt(item.amount), 50n).merchantNet) : "Nothing"}
+                    <td data-label={t("To shop")} className="num">
+                      {item.localVerified ? money(computeCommercialFeeSplit(BigInt(item.amount), 50n).merchantNet) : t("Nothing")}
                     </td>
-                    <td data-label="Status">
-                      <Tag tone={item.settled ? "green" : item.localVerified ? "amber" : "red"}>
-                        {item.settled ? "Accepted" : item.localVerified ? "Signed, waiting" : "Blocked, amount changed"}
+                    <td data-label={t("Status")}>
+                      <Tag tone={item.settled ? "green" : isStale(item) ? "plain" : item.localVerified ? "amber" : "red"}>
+                        {item.settled
+                          ? LIVE
+                            ? t("Paid")
+                            : t("Accepted")
+                          : isStale(item)
+                            ? t("Out of date")
+                            : item.localVerified
+                              ? t("Signed, waiting")
+                              : t("Blocked, amount changed")}
                       </Tag>
                     </td>
                     <td className="cell-action">
-                      {!item.settled && item.localVerified && (
+                      {!item.settled && !isStale(item) && (
                         <Button small disabled={settling} onClick={() => handleTamper(item.billId)}>
-                          Change amount
+                          {item.localVerified ? t("Change amount") : t("Undo change")}
                         </Button>
                       )}
                     </td>
@@ -304,7 +436,7 @@ export default function MerchantTill({ identity }) {
             </table>
           </div>
         ) : (
-          <p className="empty">Signed bills appear here. Create your first one above.</p>
+          <p className="empty">{t("Signed bills appear here. Create your first one above.")}</p>
         )}
       </section>
     </div>

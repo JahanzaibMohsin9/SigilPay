@@ -1,10 +1,11 @@
 import { getAddress, concat } from "ethers";
+import { t } from "./i18n.js";
 
 export const XLAYER_MAINNET = {
   chainId: 196,
   chainIdHex: "0xc4",
   name: "X Layer Mainnet",
-  rpcUrl: import.meta?.env?.VITE_XLAYER_RPC_URL || "https://rpc.xlayer.tech",
+  rpcUrl: import.meta.env?.VITE_XLAYER_RPC_URL || "https://rpc.xlayer.tech",
   explorerUrl: "https://www.oklink.com/x-layer",
   nativeCurrency: { name: "OKB", symbol: "OKB", decimals: 18 },
 };
@@ -14,10 +15,16 @@ export const PRECOMPILES = {
   SLH_DSA_128S: "0x786C617965720000000000000000000000000101",
 };
 
+/** Stablecoins on X Layer. Both have 6 decimals. */
+export const TOKENS = {
+  USDT: "0x1E4a5963aBFD975d8c9021ce480b42188849D41d",
+  USDG: "0x4ae46a509F6b1D9056937BA4500cb143933D2dc8",
+};
+
 export const DEPLOYED = {
-  vaultAddress: import.meta?.env?.VITE_SIGIL_VAULT_ADDRESS || "",
-  sbtAddress: import.meta?.env?.VITE_SIGIL_SBT_ADDRESS || "",
-  demoCampaignId: Number(import.meta?.env?.VITE_DEMO_CAMPAIGN_ID || "1"),
+  vaultAddress: import.meta.env?.VITE_SIGIL_VAULT_ADDRESS || "",
+  sbtAddress: import.meta.env?.VITE_SIGIL_SBT_ADDRESS || "",
+  demoCampaignId: Number(import.meta.env?.VITE_DEMO_CAMPAIGN_ID || "1"),
 };
 
 /**
@@ -124,12 +131,12 @@ export async function connectWallet() {
   const provider =
     typeof window !== "undefined" ? window.okxwallet || window.ethereum : null;
   if (!provider) {
-    throw new Error("No wallet found. Install OKX Wallet, or keep using the key in your browser.");
+    throw new Error(t("No wallet found. Install OKX Wallet, or keep using the key in your browser."));
   }
   const walletName = window.okxwallet ? "OKX Wallet" : "Browser Wallet";
   const accounts = await provider.request({ method: "eth_requestAccounts" });
   if (!accounts || accounts.length === 0) {
-    throw new Error("Wallet connection rejected.");
+    throw new Error(t("You turned down the connection in your wallet."));
   }
 
   const currentChain = await provider.request({ method: "eth_chainId" });

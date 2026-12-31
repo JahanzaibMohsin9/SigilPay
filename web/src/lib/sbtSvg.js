@@ -54,11 +54,22 @@ export function buildSigilPassSvg({
   ].join("");
 }
 
-export function parseClaimUrlParams(searchString) {
-  const params = new URLSearchParams(searchString || "");
+/** Private links carry their Merkle proof as 32-byte hashes joined together. */
+export function encodeProof(proof) {
+  return proof.map((hash) => hash.slice(2)).join("");
+}
+
+function parseProof(text) {
+  if (!text || !/^([0-9a-f]{64}){1,32}$/i.test(text)) return [];
+  return text.match(/.{64}/g).map((hash) => `0x${hash}`);
+}
+
+export function parseClaimUrlParams(searchString, hash = "") {
+  const params = new URLSearchParams(`${(searchString || "").slice(1)}&${hash.slice(1)}`);
   return {
     tab: params.get("tab") || "",
     campaign: params.get("campaign") || "",
     code: params.get("code") || "",
+    proof: parseProof(params.get("proof")),
   };
 }

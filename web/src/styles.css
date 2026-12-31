@@ -25,7 +25,7 @@
   --amber: #7d5200;
   --amber-wash: #fbefcf;
 
-  --sans: "Archivo Variable", "Archivo", "Helvetica Neue", Arial, sans-serif;
+  --sans: "Archivo Variable", "Archivo", "Helvetica Neue", Arial, "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif;
   --mono: "IBM Plex Mono", ui-monospace, Consolas, monospace;
 
   --r-sm: 8px;
@@ -226,10 +226,11 @@ main:focus {
 
 .nav button {
   position: relative;
-  padding: 0 14px;
+  padding: 0 12px;
   border: 0;
   background: none;
   color: var(--ink-2);
+  white-space: nowrap;
   font-size: 0.9375rem;
   font-weight: 540;
   transition: color 0.15s;
@@ -242,7 +243,7 @@ main:focus {
 .nav button::after {
   content: "";
   position: absolute;
-  inset: auto 14px -1px;
+  inset: auto 12px -1px;
   height: 3px;
   background: var(--green);
   transform: scaleX(0);
@@ -291,6 +292,10 @@ main:focus {
 
 .chain-down i {
   background: var(--red);
+}
+
+.wallet svg {
+  flex: none;
 }
 
 .wallet {
@@ -505,6 +510,33 @@ main:focus {
   transform: translateX(18px);
 }
 
+.lang {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 40px;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  color: var(--ink-3);
+  font-size: 0.875rem;
+  white-space: nowrap;
+}
+
+.lang i {
+  color: var(--line-strong);
+  font-style: normal;
+}
+
+.lang .is-on {
+  color: var(--ink);
+  font-weight: 640;
+}
+
+.lang:hover span {
+  color: var(--ink);
+}
+
 /* Forms */
 .field {
   display: block;
@@ -635,6 +667,15 @@ select.input {
 
 .notice-body {
   overflow-wrap: anywhere;
+}
+
+.notice-body .hash {
+  white-space: nowrap;
+}
+
+.notice-body p + p,
+.notice-body .actions {
+  margin-top: 8px;
 }
 
 .notice-good {
@@ -771,6 +812,10 @@ select.input {
 }
 
 .voucher-value {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 0.16em;
   margin: 14px 0 18px;
   color: var(--tint);
   font-size: clamp(1.75rem, 9.5cqi, 3.5rem);
@@ -781,7 +826,6 @@ select.input {
 }
 
 .voucher-value small {
-  margin-left: 0.4em;
   font-size: 0.42em;
   font-weight: 680;
   letter-spacing: -0.01em;
@@ -1075,7 +1119,9 @@ select.input {
   gap: 20px;
 }
 
-.split + .panel {
+.split + .panel,
+.page > .panel + .panel,
+.panel + .split {
   margin-top: 20px;
 }
 
@@ -1423,6 +1469,174 @@ select.input {
   height: 100%;
   background: var(--green);
   transition: width 0.4s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* Pass care: linking, paper backup, recovery */
+.care {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 28px clamp(24px, 3vw, 44px);
+}
+
+.care > div {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.care h3 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 1.0625rem;
+}
+
+.care p {
+  color: var(--ink-2);
+  font-size: 0.9375rem;
+}
+
+.care form {
+  display: grid;
+  gap: 12px;
+}
+
+.care-note {
+  color: var(--ink-3) !important;
+  font-size: 0.875rem !important;
+}
+
+.paper {
+  border: 2px solid var(--blue);
+}
+
+.paper-code {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
+  gap: 10px;
+  padding: 0;
+  list-style: none;
+  counter-reset: group;
+}
+
+.paper-code li {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--r-sm);
+  background: var(--blue-wash);
+  color: var(--blue-dark);
+  font: 500 1.1875rem/1.3 var(--mono);
+  letter-spacing: 0.06em;
+  counter-increment: group;
+}
+
+.paper-code li::before {
+  content: counter(group);
+  min-width: 1.3em;
+  color: var(--ink-3);
+  font-size: 0.8125rem;
+  letter-spacing: 0;
+}
+
+.paper-steps > * + * {
+  margin-top: 16px;
+}
+
+.paper-check {
+  max-width: 140px;
+  text-transform: uppercase;
+}
+
+/* Rows that point at a real campaign */
+.open-keys {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px 28px;
+  margin-bottom: 20px;
+}
+
+.open-keys > * + * {
+  margin-top: 0 !important;
+}
+
+.open-keys .field {
+  width: 150px;
+}
+
+.open-keys > div {
+  flex: 1 1 260px;
+}
+
+.open-keys strong {
+  font-weight: 640;
+}
+
+.open-keys p {
+  color: var(--ink-2);
+  font-size: 0.9375rem;
+}
+
+.live-drop {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 18px 32px;
+  margin-bottom: clamp(40px, 6vw, 72px);
+}
+
+.live-drop > * + * {
+  margin-top: 0 !important;
+}
+
+.live-drop p {
+  margin-top: 4px;
+  color: var(--ink-2);
+}
+
+.live-drop .actions {
+  grid-column: 1 / -1;
+}
+
+.mine {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mine li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px 18px;
+  padding: 14px 0;
+  border-top: 1px solid var(--line);
+}
+
+.mine li:last-child {
+  padding-bottom: 0;
+}
+
+.mine strong {
+  font-weight: 640;
+}
+
+.mine p {
+  color: var(--ink-2);
+  font-size: 0.9375rem;
+}
+
+.keys-save {
+  align-items: center;
+  margin-top: 18px;
+}
+
+.keys-save p {
+  flex: 1 1 280px;
+  color: var(--ink-2);
+  font-size: 0.9375rem;
 }
 
 /* Tables and totals */
@@ -2066,6 +2280,12 @@ tfoot td {
 }
 
 /* Medium screens: navigation moves to the bottom edge, within thumb reach */
+@media (max-width: 1120px) and (min-width: 1001px) {
+  .chain-number {
+    display: none;
+  }
+}
+
 @media (max-width: 1000px) {
   :root {
     --bar: 60px;
@@ -2148,6 +2368,19 @@ tfoot td {
     right: 0;
   }
 
+  .care,
+  .live-drop {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .mine li {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .mine .actions {
+    grid-column: 1 / -1;
+  }
+
   .pass-form {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -2189,7 +2422,7 @@ tfoot td {
 }
 
 @media (max-width: 560px) {
-  .wide-only {
+  .chain-number {
     display: none;
   }
 
@@ -2377,12 +2610,6 @@ tfoot td {
   }
 }
 
-@media (max-width: 380px) {
-  .chain-number {
-    display: none;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -2408,6 +2635,7 @@ tfoot td {
   .page > :not(.print-area),
   .print-area .section-head,
   .print-area .link,
+  .no-print,
   .card-copy {
     display: none !important;
   }
@@ -2429,5 +2657,11 @@ tfoot td {
     border: 1px dashed #888;
     break-inside: avoid;
     mask: none;
+  }
+}
+
+@media (max-width: 400px) {
+  .chain:not(.chain-down) {
+    display: none;
   }
 }

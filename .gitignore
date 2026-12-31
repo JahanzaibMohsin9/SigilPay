@@ -3,6 +3,7 @@ node_modules/
 contracts/out/
 contracts/cache/
 contracts/broadcast/
+.local/
 web/dist/
 .vite/
 .vercel/
@@ -13,6 +14,9 @@ web/dist/
 !.env.example
 *.pem
 *.key
+.proof/
+sigilpay-guardians-*.json
+sigilpay-mldsa65-*.json
 
 # OS / Editor
 .DS_Store

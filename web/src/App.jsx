@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ChartNoAxesColumn, LayoutDashboard, Megaphone, ShieldCheck, Store, Ticket, Wallet } from "lucide-react";
 import { loadOrCreateBrowserIdentity } from "./lib/pq.js";
+import { applyLang, k, setLang, t, useLang } from "./lib/i18n.js";
 import { fetchNetworkStatus, connectWallet, shortAddr } from "./lib/xlayer.js";
-import { Button, ToastProvider, useToast } from "./components/ui.jsx";
+import { Button, ToastProvider, friendlyError, useToast } from "./components/ui.jsx";
 import LiveSimulator from "./components/LiveSimulator.jsx";
 import ClaimAndSBT from "./components/ClaimAndSBT.jsx";
 import CampaignStudio from "./components/CampaignStudio.jsx";
@@ -11,25 +12,47 @@ import GuardianConsole from "./components/GuardianConsole.jsx";
 import AuditReport from "./components/AuditReport.jsx";
 
 const TABS = [
-  { id: "overview", label: "Overview", icon: LayoutDashboard },
-  { id: "claim", label: "Claim", icon: Ticket },
-  { id: "studio", label: "Studio", icon: Megaphone },
-  { id: "till", label: "Till", icon: Store },
-  { id: "guardians", label: "Guardians", icon: ShieldCheck },
-  { id: "audit", label: "Audit", icon: ChartNoAxesColumn },
+  { id: "overview", label: k("Overview"), icon: LayoutDashboard },
+  { id: "claim", label: k("Claim"), icon: Ticket },
+  { id: "studio", label: k("Studio"), icon: Megaphone },
+  { id: "till", label: k("Till"), icon: Store },
+  { id: "guardians", label: k("Guardians"), icon: ShieldCheck },
+  { id: "audit", label: k("Audit"), icon: ChartNoAxesColumn },
 ];
 
 function tabFromUrl() {
   const requested = new URLSearchParams(window.location.search).get("tab");
-  return TABS.some((t) => t.id === requested) ? requested : "overview";
+  return TABS.some((tab) => tab.id === requested) ? requested : "overview";
+}
+
+applyLang();
+
+function LanguageToggle({ lang }) {
+  const next = lang === "zh" ? "en" : "zh";
+  return (
+    <button
+      type="button"
+      className="lang"
+      lang={next === "zh" ? "zh-CN" : "en"}
+      aria-label={next === "zh" ? "切换到中文" : "Switch to English"}
+      onClick={() => setLang(next)}
+    >
+      <span className={lang === "en" ? "is-on" : ""}>EN</span>
+      <i aria-hidden="true">/</i>
+      <span className={lang === "zh" ? "is-on" : ""}>中文</span>
+    </button>
+  );
 }
 
 function Shell() {
   const toast = useToast();
+  const lang = useLang();
   const [tab, setTab] = useState(tabFromUrl);
   // Screens stay mounted once opened, so a half-filled form or a till queue survives navigation.
   const [opened, setOpened] = useState(() => new Set([tabFromUrl()]));
   const [identity, setIdentity] = useState(() => loadOrCreateBrowserIdentity());
+  // Guardian keys live in memory only. The studio saves them to a file, never to the browser.
+  const [guardianKeys, setGuardianKeys] = useState(null);
   const [network, setNetwork] = useState(null);
   const [networkDown, setNetworkDown] = useState(false);
   const [wallet, setWallet] = useState(null);
@@ -49,6 +72,19 @@ function Shell() {
       clearInterval(timer);
     };
   }, []);
+
+  // If the account or chain changes in the wallet, ask to connect again rather than guess.
+  useEffect(() => {
+    const provider = wallet?.provider;
+    if (!provider?.on) return undefined;
+    const drop = () => setWallet(null);
+    provider.on("accountsChanged", drop);
+    provider.on("chainChanged", drop);
+    return () => {
+      provider.removeListener?.("accountsChanged", drop);
+      provider.removeListener?.("chainChanged", drop);
+    };
+  }, [wallet]);
 
   function show(id) {
     setTab(id);
@@ -73,36 +109,35 @@ function Shell() {
     try {
       setWallet(await connectWallet());
     } catch (err) {
-      toast(err.message, "bad");
+      toast(friendlyError(err), "bad");
     } finally {
       setConnecting(false);
     }
   }
 
+  const shared = { wallet, onConnectWallet: handleConnect };
   const screens = {
     overview: <LiveSimulator identity={identity} onNavigate={navigate} />,
-    claim: (
-      <ClaimAndSBT identity={identity} setIdentity={setIdentity} wallet={wallet} onConnectWallet={handleConnect} />
-    ),
-    studio: <CampaignStudio />,
-    till: <MerchantTill identity={identity} />,
-    guardians: <GuardianConsole />,
+    claim: <ClaimAndSBT identity={identity} setIdentity={setIdentity} {...shared} />,
+    studio: <CampaignStudio guardianKeys={guardianKeys} setGuardianKeys={setGuardianKeys} {...shared} />,
+    till: <MerchantTill identity={identity} wallet={wallet} />,
+    guardians: <GuardianConsole guardianKeys={guardianKeys} setGuardianKeys={setGuardianKeys} {...shared} />,
     audit: <AuditReport />,
   };
 
   return (
     <>
       <a className="skip-link" href="#main">
-        Skip to content
+        {t("Skip to content")}
       </a>
       <header className="topbar">
         <div className="topbar-inner">
-          <button type="button" className="brand" onClick={() => navigate("overview")} aria-label="SigilPay overview">
+          <button type="button" className="brand" onClick={() => navigate("overview")} aria-label={t("SigilPay overview")}>
             <img src="/logo.svg" alt="" width="34" height="34" />
-            SigilPay
+            <span>SigilPay</span>
           </button>
 
-          <nav className="nav" aria-label="Main">
+          <nav className="nav" aria-label={t("Main")}>
             {TABS.map(({ id, label, icon: Icon }) => (
               <button
                 key={id}
@@ -111,31 +146,29 @@ function Shell() {
                 onClick={() => navigate(id)}
               >
                 <Icon size={20} aria-hidden="true" />
-                <span>{label}</span>
+                <span>{t(label)}</span>
               </button>
             ))}
           </nav>
 
           <div className="topbar-end">
-            <span className={`chain ${networkDown ? "chain-down" : ""}`} title="X Layer Mainnet, chain 196">
+            <span className={`chain ${networkDown ? "chain-down" : ""}`} title={t("Latest block on X Layer Mainnet")}>
               <i aria-hidden="true" />
-              {networkDown ? "Offline" : (
-                <>
-                  <span className="wide-only">{network ? "Block" : "X Layer"}</span>
-                  {network && <span className="chain-number">{network.blockNumber.toLocaleString()}</span>}
-                </>
+              {networkDown ? (
+                t("Offline")
+              ) : (
+                <span className="chain-number">{network ? network.blockNumber.toLocaleString("en-US") : "X Layer"}</span>
               )}
             </span>
+            <LanguageToggle lang={lang} />
             {wallet ? (
               <span className="wallet" title={wallet.xkoAddress}>
                 <Wallet size={16} aria-hidden="true" />
                 {shortAddr(wallet.xkoAddress)}
               </span>
             ) : (
-              <Button small variant="ink" icon={Wallet} busy={connecting} onClick={handleConnect}>
-                <span>
-                  Connect<span className="wide-only"> wallet</span>
-                </span>
+              <Button small variant="ink" icon={Wallet} busy={connecting} aria-label={t("Connect wallet")} onClick={handleConnect}>
+                {t("Connect")}
               </Button>
             )}
           </div>
@@ -143,21 +176,21 @@ function Shell() {
       </header>
 
       <main id="main" ref={mainRef} tabIndex={-1}>
-        {TABS.filter((t) => opened.has(t.id)).map((t) => (
-          <div key={t.id} hidden={t.id !== tab}>
-            {screens[t.id]}
+        {TABS.filter((item) => opened.has(item.id)).map((item) => (
+          <div key={item.id} hidden={item.id !== tab}>
+            {screens[item.id]}
           </div>
         ))}
       </main>
 
       <footer className="footer">
-        <p>SigilPay, built for the OKX X Layer and Pump.fun Post-Quantum Season.</p>
+        <p>{t("SigilPay, built for the OKX X Layer and Pump.fun Post-Quantum Season.")}</p>
         <p>
           <a href="https://github.com/JahanzaibMohsin9/SigilPay" target="_blank" rel="noreferrer">
-            Source code
+            {t("Source code")}
           </a>
           <a href="https://www.oklink.com/x-layer" target="_blank" rel="noreferrer">
-            X Layer explorer
+            {t("X Layer explorer")}
           </a>
         </p>
       </footer>

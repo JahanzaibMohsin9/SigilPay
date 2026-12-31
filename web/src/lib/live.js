@@ -1,0 +1,316 @@
+import {
+  BrowserProvider,
+  Contract,
+  Interface,
+  JsonRpcProvider,
+  ZeroAddress,
+  ZeroHash,
+  formatUnits,
+  getAddress,
+  isHexString,
+  keccak256,
+  solidityPacked,
+  toUtf8Bytes,
+} from "ethers";
+import { SIGIL_SBT_ABI, SIGIL_VAULT_ABI, computeVoucherId } from "./contracts.js";
+import { DEPLOYED, XLAYER_MAINNET } from "./xlayer.js";
+import { k, t } from "./i18n.js";
+
+/** True once the contracts are deployed and their addresses are set at build time. */
+export const LIVE = Boolean(DEPLOYED.vaultAddress && DEPLOYED.sbtAddress);
+
+const RELAYED = new Set([
+  "claimVoucher",
+  "redeemVoucher",
+  "batchRedeemVouchers",
+  "mintWithProof",
+  "linkWallet",
+  "rotateKeyWithSLHDSA",
+]);
+
+const ERC20_ABI = [
+  "function symbol() view returns (string)",
+  "function decimals() view returns (uint8)",
+  "function allowance(address owner, address spender) view returns (uint256)",
+  "function approve(address spender, uint256 amount) returns (bool)",
+];
+
+const interfaces = { vault: new Interface(SIGIL_VAULT_ABI), sbt: new Interface(SIGIL_SBT_ABI) };
+const addresses = { vault: DEPLOYED.vaultAddress, sbt: DEPLOYED.sbtAddress };
+
+let provider;
+function rpc() {
+  provider ??= new JsonRpcProvider(XLAYER_MAINNET.rpcUrl, XLAYER_MAINNET.chainId, { staticNetwork: true });
+  return provider;
+}
+
+export const read = {
+  get vault() {
+    return new Contract(addresses.vault, SIGIL_VAULT_ABI, rpc());
+  },
+  get sbt() {
+    return new Contract(addresses.sbt, SIGIL_SBT_ABI, rpc());
+  },
+};
+
+/**
+ * A stable address for someone without a wallet, worked out from their key. Nobody holds a
+ * private key for it, which is fine: a SigilPass is controlled by the ML-DSA-65 key, and
+ * linkWallet moves it to a real wallet later.
+ */
+export function browserAddress(fingerprint) {
+  const hash = keccak256(solidityPacked(["string", "bytes32"], ["SIGILPAY_BROWSER_OWNER_V1", fingerprint]));
+  return getAddress(`0x${hash.slice(-40)}`);
+}
+
+const REASONS = {
+  CampaignNotFound: k("That campaign doesn't exist."),
+  CampaignFrozen: k("The cold guardians have frozen this campaign."),
+  CampaignExpired: k("This campaign has ended."),
+  CampaignNotExpired: k("This campaign hasn't ended yet."),
+  InvalidAccessCode: k("That access code is wrong."),
+  InvalidMerkleProof: k("This link isn't on the campaign's list."),
+  NullifierAlreadyUsed: k("This voucher has already been claimed."),
+  InsufficientPoolBalance: k("Every voucher in this campaign has been claimed."),
+  VoucherInactive: k("This key has no active voucher here. Claim one first."),
+  InsufficientVoucherBalance: k("The voucher doesn't have enough left."),
+  MerchantNotApproved: k("This campaign hasn't approved that shop."),
+  BillAlreadySettled: k("That bill has already been paid."),
+  BillExpired: k("That bill has expired."),
+  InvalidNonce: k("The voucher was used since this was signed. Create it again."),
+  InvalidMLDSASignature: k("X Layer refused the signature."),
+  InvalidMLDSAProof: k("X Layer refused the signature."),
+  InvalidSLHDSAProof: k("X Layer refused the recovery key's signature."),
+  InvalidSLHDSASignature: k("X Layer refused a cold key's signature."),
+  UnauthorizedGuardian: k("Those keys aren't guardians of this campaign."),
+  PassInactive: k("That pass has been cancelled."),
+  PassExpired: k("That pass has expired."),
+  PassLimitExceeded: k("That would go over the pass's limit."),
+  PassMerchantMismatch: k("That pass is for a different shop."),
+  AlreadyHasPass: k("That address already has a SigilPass."),
+  KeyAlreadyBound: k("This key already has a SigilPass."),
+  KeyRetired: k("This key was replaced and can't be used again."),
+  RecoveryAlreadySet: k("This pass already has a paper backup."),
+  NoRecoveryKey: k("This pass has no paper backup."),
+  WrongRecoveryKey: k("That recovery code belongs to a different pass."),
+  TokenDoesNotExist: k("This key doesn't have a SigilPass yet."),
+  RATE_LIMITED: k("Too many requests. Wait a while and try again."),
+  OUT_OF_FUNDS: k("The free relayer is out of gas money. Connect a wallet to send this yourself."),
+  GAS_PRICE_HIGH: k("Gas is unusually expensive. Try again later."),
+  DISABLED: k("The free relayer is off. Connect a wallet to send this yourself."),
+  UPSTREAM: k("X Layer didn't answer. Try again."),
+};
+
+function revertReason(err) {
+  const data = err?.data ?? err?.info?.error?.data ?? err?.error?.data;
+  const hex = typeof data === "string" ? data : data?.data;
+  if (!isHexString(hex) || hex.length < 10) return "";
+  for (const abi of Object.values(interfaces)) {
+    try {
+      const parsed = abi.parseError(hex);
+      if (parsed) return parsed.name;
+    } catch {
+      // Not in this ABI.
+    }
+  }
+  return "";
+}
+
+/** Error thrown by `send`, with a message that's ready to show. */
+export class SendError extends Error {
+  constructor(code, fallback) {
+    super(REASONS[code] ? t(REASONS[code]) : fallback || t("The transaction failed. Nothing was changed."));
+    this.code = code;
+  }
+}
+
+export function explain(err) {
+  if (err instanceof SendError) return err;
+  if (err?.code === "ACTION_REJECTED" || err?.info?.error?.code === 4001 || err?.code === 4001) {
+    return new SendError("", t("You turned down the transaction in your wallet."));
+  }
+  if (err?.code === "INSUFFICIENT_FUNDS") return new SendError("", t("Your wallet doesn't have enough OKB for this."));
+  const reason = revertReason(err);
+  return reason ? new SendError(reason) : err;
+}
+
+async function viaRelay(to, data) {
+  let res;
+  try {
+    res = await fetch("/api/relay", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ to, data }),
+    });
+  } catch {
+    throw new SendError("", t("The relayer couldn't be reached. Check your connection and try again."));
+  }
+  const answer = await res.json().catch(() => ({}));
+  if (!res.ok || !answer.hash) throw new SendError(answer.code || "UPSTREAM", answer.error);
+  return answer.hash;
+}
+
+/**
+ * Sends a contract call from the connected wallet. Without a wallet, or with one that holds no
+ * OKB for gas, it goes through the free relayer if the relayer covers that call. Calls `onHash`
+ * as soon as there is a transaction to link to, and resolves once it is in a block.
+ */
+export async function send({ contract, call, args, wallet, value = 0n, onHash }) {
+  const to = addresses[contract];
+  const data = interfaces[contract].encodeFunctionData(call, args);
+  let hash;
+  try {
+    const canRelay = RELAYED.has(call);
+    const empty = wallet && canRelay && (await rpc().getBalance(wallet.address)) === 0n;
+    if (wallet && !empty) {
+      // A dry run first, so a call the contract would refuse never opens the wallet.
+      await rpc().estimateGas({ from: wallet.address, to, data, value });
+      const signer = await new BrowserProvider(wallet.provider, XLAYER_MAINNET.chainId).getSigner(wallet.address);
+      hash = (await signer.sendTransaction({ to, data, value })).hash;
+    } else if (canRelay) {
+      hash = await viaRelay(to, data);
+    } else {
+      throw new SendError("", t("Connect a wallet to do this."));
+    }
+  } catch (err) {
+    throw explain(err);
+  }
+  onHash?.(hash);
+  const receipt = await rpc().waitForTransaction(hash, 1, 90_000).catch(() => null);
+  if (!receipt) throw new SendError("", t("X Layer is taking a while. Follow the transaction link to see how it ends."));
+  if (receipt.status !== 1) throw new SendError("");
+  return { hash, receipt, gasUsed: receipt.gasUsed };
+}
+
+const assetCache = new Map();
+export async function assetInfo(asset) {
+  if (asset === ZeroAddress) return { symbol: "OKB", decimals: 18 };
+  if (!assetCache.has(asset)) {
+    const token = new Contract(asset, ERC20_ABI, rpc());
+    const [symbol, decimals] = await Promise.all([token.symbol(), token.decimals()]);
+    assetCache.set(asset, { symbol, decimals: Number(decimals) });
+  }
+  return assetCache.get(asset);
+}
+
+/** Lets the vault collect `amount` of a token from the wallet, if it can't already. */
+export async function approveToken(asset, amount, wallet) {
+  const signer = await new BrowserProvider(wallet.provider, XLAYER_MAINNET.chainId).getSigner(wallet.address);
+  const token = new Contract(asset, ERC20_ABI, signer);
+  if ((await token.allowance(wallet.address, addresses.vault)) >= amount) return;
+  try {
+    const tx = await token.approve(addresses.vault, amount);
+    await rpc().waitForTransaction(tx.hash, 1, 90_000);
+  } catch (err) {
+    throw explain(err);
+  }
+}
+
+export async function loadCampaign(campaignId) {
+  let c;
+  try {
+    c = await read.vault.getCampaign(campaignId);
+  } catch (err) {
+    throw explain(err);
+  }
+  const { symbol, decimals } = await assetInfo(c.asset);
+  return {
+    id: c.id,
+    creator: c.creator,
+    asset: c.asset,
+    symbol,
+    decimals,
+    voucherAmount: c.voucherAmount,
+    expiresAt: Number(c.expiresAt),
+    round: Number(c.round),
+    openMerchants: c.openMerchants,
+    frozen: c.frozen,
+    refunded: c.refunded,
+    isPrivate: c.merkleRoot !== ZeroHash,
+    needsCode: c.accessCodeHash !== ZeroHash,
+    guardianNonce: c.guardianNonce,
+    mlDsaGuardians: [...c.mlDsaGuardians],
+    slhDsaColdGuardians: [...c.slhDsaColdGuardians],
+    totalFunded: c.totalFunded,
+    unclaimedBalance: c.unclaimedBalance,
+    totalHeldInVouchers: c.totalHeldInVouchers,
+    totalPaidToMerchants: c.totalPaidToMerchants,
+    totalFeesCollected: c.totalFeesCollected,
+    totalRefunded: c.totalRefunded,
+    claimCount: Number(c.claimCount),
+    redemptionCount: Number(c.redemptionCount),
+    vouchersLeft: Number(c.unclaimedBalance / c.voucherAmount),
+    title: c.title,
+  };
+}
+
+export async function loadVoucher(campaignId, fingerprint) {
+  const voucherId = computeVoucherId(campaignId, fingerprint);
+  const v = await read.vault.vouchers(voucherId);
+  return { voucherId, balance: v.balance, nonce: v.nonce, active: v.active && !v.cancelled, owner: v.owner };
+}
+
+// These match the names the contract draws on the card, so they stay in English.
+const TIERS = ["Citizen", "Verified merchant", "Guardian"];
+
+/** The SigilPass bound to a key, or null if it has none. */
+export async function loadPass(fingerprint) {
+  const tokenId = await read.sbt.tokenOfKeyHash(fingerprint);
+  return tokenId === 0n ? null : loadPassById(tokenId);
+}
+
+export async function loadPassById(tokenId) {
+  const [data, owner, nonce, recoveryHash] = await Promise.all([
+    read.sbt.passData(tokenId),
+    read.sbt.ownerOf(tokenId).catch((err) => {
+      throw explain(err);
+    }),
+    read.sbt.passNonce(tokenId),
+    read.sbt.recoveryHashOf(tokenId),
+  ]);
+  return {
+    tokenId,
+    owner,
+    nonce,
+    keyHash: data.mlDsaKeyHash,
+    txCount: Number(data.verifiedTxCount),
+    tier: TIERS[Number(data.tier)],
+    recoveryHash: recoveryHash === ZeroHash ? "" : recoveryHash,
+  };
+}
+
+export async function loadSponsors(campaignId) {
+  const sponsors = await read.vault.getCampaignSponsors(campaignId);
+  return Promise.all(
+    sponsors.map(async (sponsor) => ({ sponsor, amount: await read.vault.sponsorContribution(campaignId, sponsor) }))
+  );
+}
+
+/** An amount in its token, without trailing zeros: 0.0015. */
+export function amountText(units, decimals, places = 6) {
+  const [whole, part = ""] = formatUnits(units, decimals).split(".");
+  const cut = part.slice(0, places).replace(/0+$/, "");
+  if (!cut && whole === "0" && units > 0n) return `<0.${"0".repeat(places - 1)}1`;
+  return `${Number(whole).toLocaleString("en-US")}${cut ? `.${cut}` : ""}`;
+}
+
+export const billNumber = (code) => keccak256(toUtf8Bytes(`SIGIL_BILL::${code}::${Date.now()}`));
+
+// ---- Campaigns this browser created ----
+
+const CAMPAIGNS_KEY = "sigilpay.campaigns.v1";
+
+export function savedCampaigns() {
+  try {
+    const list = JSON.parse(localStorage.getItem(CAMPAIGNS_KEY) || "[]");
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveCampaign(entry) {
+  const list = [entry, ...savedCampaigns().filter((c) => c.id !== entry.id || c.vault !== entry.vault)];
+  localStorage.setItem(CAMPAIGNS_KEY, JSON.stringify(list));
+  window.dispatchEvent(new Event("sigilpay:campaigns"));
+}

@@ -1,4 +1,5 @@
 import { keccak256, solidityPackedKeccak256, toUtf8Bytes } from "ethers";
+import { t } from "./i18n.js";
 
 export function hashPair(a, b) {
   return a.toLowerCase() <= b.toLowerCase()
@@ -92,8 +93,11 @@ function levenshtein(a, b) {
 /**
  * Parses a CSV/TSV recipient list strictly in-browser (zero PII leaves the device),
  * flagging exact duplicate IDs, shared contacts, and fuzzy-matching names.
+ *
+ * A recipient's claim code is worked out from `salt`. Real campaigns must pass a random one and
+ * keep it private: without it, anyone who can guess an ID could work out that person's code.
  */
-export function parseAndAuditRoster(csvText, campaignId = 1, round = 1) {
+export function parseAndAuditRoster(csvText, campaignId = 1, round = 1, salt = "") {
   const lines = String(csvText || "")
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -116,7 +120,7 @@ export function parseAndAuditRoster(csvText, campaignId = 1, round = 1) {
 
     const idKey = refId.toLowerCase();
     if (seenIds.has(idKey)) {
-      rowWarnings.push(`Duplicate ID matches row #${seenIds.get(idKey) + 1}`);
+      rowWarnings.push(t("Duplicate ID matches row {row}", { row: seenIds.get(idKey) + 1 }));
     } else {
       seenIds.set(idKey, rows.length);
     }
@@ -124,7 +128,7 @@ export function parseAndAuditRoster(csvText, campaignId = 1, round = 1) {
     const contactKey = contact.replace(/\s+/g, "").toLowerCase();
     if (contactKey) {
       if (seenContacts.has(contactKey)) {
-        rowWarnings.push(`Shared contact with row #${seenContacts.get(contactKey) + 1}`);
+        rowWarnings.push(t("Shared contact with row {row}", { row: seenContacts.get(contactKey) + 1 }));
       } else {
         seenContacts.set(contactKey, rows.length);
       }
@@ -134,12 +138,12 @@ export function parseAndAuditRoster(csvText, campaignId = 1, round = 1) {
     for (let j = 0; j < rows.length; j++) {
       const otherNorm = normalizeName(rows[j].name);
       if (norm.length >= 5 && otherNorm.length >= 5 && levenshtein(norm, otherNorm) <= 2) {
-        rowWarnings.push(`Similar name to "${rows[j].name}" (row #${j + 1})`);
+        rowWarnings.push(t("Similar name to {name} in row {row}", { name: rows[j].name, row: j + 1 }));
         break;
       }
     }
 
-    const secret = keccak256(toUtf8Bytes(`SIGIL_SECRET::${campaignId}::${round}::${refId}::${rows.length}`)).slice(2, 18);
+    const secret = keccak256(toUtf8Bytes(`SIGIL_SECRET::${salt}::${refId}::${rows.length}`)).slice(2, 26);
     const nullifier = computeNullifier(campaignId, secret);
     const leaf = computeLeaf(campaignId, round, nullifier);
 

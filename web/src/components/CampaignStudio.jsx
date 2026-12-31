@@ -1,23 +1,53 @@
 import React, { useEffect, useMemo, useState } from "react";
 import QRCode from "qrcode";
-import { keccak256, toUtf8Bytes } from "ethers";
-import { KeyRound, Printer, Send } from "lucide-react";
+import {
+  Interface,
+  ZeroAddress,
+  ZeroHash,
+  hexlify,
+  isAddress,
+  keccak256,
+  randomBytes,
+  solidityPackedKeccak256,
+  toUtf8Bytes,
+} from "ethers";
+import { Download, KeyRound, Printer, Rocket, Send } from "lucide-react";
 import { parseAndAuditRoster } from "../lib/merkle.js";
-import { generateMLDSA65 } from "../lib/pq.js";
-import { generateSLHAsync } from "../lib/slhAsync.js";
+import { signMLDSA65 } from "../lib/pq.js";
+import { encodeProof } from "../lib/sbtSvg.js";
+import { createGuardianKeys, exportGuardianKeys, signPair } from "../lib/guardianKeys.js";
+import { SIGIL_VAULT_ABI, computeGuardianDigest } from "../lib/contracts.js";
+import { DEPLOYED, TOKENS } from "../lib/xlayer.js";
+import {
+  LIVE,
+  amountText,
+  approveToken,
+  assetInfo,
+  loadCampaign,
+  read,
+  saveCampaign,
+  savedCampaigns,
+  send,
+} from "../lib/live.js";
+import { useLive } from "../lib/useLive.js";
+import { download } from "../lib/download.js";
+import { k, t } from "../lib/i18n.js";
+import { parseAmount } from "./SpendingPasses.jsx";
+import { dateText } from "./ClaimAndSBT.jsx";
 import {
   Button,
   CopyButton,
   Field,
   Hash,
+  Notice,
   PageHead,
   SectionHead,
   Segmented,
   Sigil,
   Tag,
+  TxNotice,
   Voucher,
   friendlyError,
-  nextPaint,
   useToast,
 } from "./ui.jsx";
 
@@ -30,50 +60,104 @@ Priya Patel,KOL-105,@priya_builder
 David Kim,KOL-106,@dkim_pump`;
 
 const PREVIEW_CARDS = 4;
+const vaultEvents = new Interface(SIGIL_VAULT_ABI);
 
-export default function CampaignStudio() {
+const KEY_SETS = [
+  { name: k("Everyday keys"), tone: "green", from: "ml" },
+  { name: k("Cold keys"), tone: "blue", from: "slh" },
+];
+
+const myCampaigns = () => savedCampaigns().filter((c) => c.vault === DEPLOYED.vaultAddress);
+
+const campaignIdFrom = (receipt) => {
+  for (const entry of receipt.logs) {
+    const parsed = vaultEvents.parseLog(entry);
+    if (parsed?.name === "CampaignCreated") return parsed.args.campaignId;
+  }
+  throw new Error("CampaignCreated is missing from the receipt.");
+};
+
+export default function CampaignStudio({ guardianKeys, setGuardianKeys, wallet, onConnectWallet }) {
   const toast = useToast();
   const [mode, setMode] = useState("private-merkle");
   const [title, setTitle] = useState("X Layer community rebate");
   const [asset, setAsset] = useState("OKB");
-  const [voucherAmount, setVoucherAmount] = useState("0.05");
+  const [tokenAddress, setTokenAddress] = useState("");
+  const [voucherAmount, setVoucherAmount] = useState(LIVE ? "0.001" : "0.05");
+  const [count, setCount] = useState("10");
+  const [days, setDays] = useState("14");
   const [accessCode, setAccessCode] = useState("XLAYERPQ");
   const [merchantPolicy, setMerchantPolicy] = useState("allowlist");
+  const [shops, setShops] = useState("");
   const [rosterCsv, setRosterCsv] = useState(SAMPLE_ROSTER);
-  const [guardians, setGuardians] = useState(null);
   const [guardiansBusy, setGuardiansBusy] = useState(false);
+  const [keysSaved, setKeysSaved] = useState(false);
   const [cardQrs, setCardQrs] = useState({});
   const [showAllCards, setShowAllCards] = useState(false);
+  const [mineList, setMineList] = useState(myCampaigns);
+  const [openId, setOpenId] = useState("");
+  const [status, setStatus] = useState(null);
+  const [step, setStep] = useState("");
+  const [refund, setRefund] = useState({});
 
-  const roster = useMemo(() => parseAndAuditRoster(rosterCsv, 1, 1), [rosterCsv]);
+  // The campaign on show: one that exists onchain, or null while drafting a new one.
+  const active = mineList.find((c) => c.id === openId) || null;
+  const isPrivate = active ? active.mode === "private-merkle" : mode === "private-merkle";
+  const draftRoster = useMemo(() => parseAndAuditRoster(rosterCsv, 1, 1), [rosterCsv]);
+  const liveRoster = useMemo(
+    () => (active?.csv ? parseAndAuditRoster(active.csv, active.id, active.round, active.salt) : null),
+    [active]
+  );
+  const roster = liveRoster || draftRoster;
+
+  const symbol = active?.symbol || (asset === "CUSTOM" ? t("tokens") : asset);
+  const shownAmount = active?.amount || voucherAmount;
   const origin = window.location.origin;
-  const claimLink = (code) => `${origin}/?tab=claim&campaign=1&code=${encodeURIComponent(code)}`;
-  const shareLink = claimLink(accessCode);
-  const isPrivate = mode === "private-merkle";
-  const assetLabel = asset === "CUSTOM" ? "tokens" : asset;
+  const linkFor = (code, proof = []) =>
+    `${origin}/?tab=claim#campaign=${active?.id ?? 1}&code=${encodeURIComponent(code)}${
+      active && proof.length ? `&proof=${encodeProof(proof)}` : ""
+    }`;
+  const shareCode = active?.code ?? accessCode;
+  const shareLink = linkFor(shareCode);
+  const linksWork = !LIVE || Boolean(active);
   const dropHash = useMemo(() => keccak256(toUtf8Bytes(shareLink)), [shareLink]);
-  const total = Number(voucherAmount) * roster.totalCount;
+
+  const vouchers = isPrivate ? draftRoster.totalCount : Number(count);
+  const total = Number(voucherAmount) * vouchers;
+  const shopList = shops.split(/[\s,;]+/).filter(Boolean);
+  const shopsOk = shopList.every((s) => isAddress(s));
+  const tokenOk = asset !== "CUSTOM" || isAddress(tokenAddress.trim());
+  const countOk = isPrivate || (/^\d{1,5}$/.test(count.trim()) && Number(count) > 0);
+  const daysOk = /^\d{1,3}$/.test(days.trim()) && Number(days) > 0;
+  const draftOk = Number(voucherAmount) > 0 && vouchers > 0 && shopsOk && tokenOk && countOk && daysOk && title.trim();
+
+  const states = useLive(
+    async () => Object.fromEntries(await Promise.all(mineList.map(async (c) => [c.id, await loadCampaign(c.id)]))),
+    [mineList]
+  );
 
   useEffect(() => {
-    if (!isPrivate) return undefined;
-    let active = true;
+    if (!isPrivate || !linksWork) return undefined;
+    let alive = true;
     Promise.all(
-      roster.recipients.map(async (r) => [r.leaf, await QRCode.toDataURL(claimLink(r.secret), { width: 224, margin: 0 })])
+      roster.recipients.map(async (r) => [
+        r.leaf,
+        await QRCode.toDataURL(linkFor(r.secret, r.proof), { width: 336, margin: 0, errorCorrectionLevel: "L" }),
+      ])
     )
-      .then((entries) => active && setCardQrs(Object.fromEntries(entries)))
+      .then((entries) => alive && setCardQrs(Object.fromEntries(entries)))
       .catch(() => {});
     return () => {
-      active = false;
+      alive = false;
     };
-  }, [roster, isPrivate, origin]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [roster, isPrivate, linksWork, origin]);
 
   async function handleGenerateGuardians() {
     setGuardiansBusy(true);
-    await nextPaint();
     try {
-      const ml = [generateMLDSA65(), generateMLDSA65(), generateMLDSA65()];
-      const slh = await Promise.all([generateSLHAsync(), generateSLHAsync(), generateSLHAsync()]);
-      setGuardians({ ml, slh });
+      setGuardianKeys(await createGuardianKeys());
+      setKeysSaved(false);
     } catch (err) {
       toast(friendlyError(err), "bad");
     } finally {
@@ -81,244 +165,540 @@ export default function CampaignStudio() {
     }
   }
 
+  function handleSaveKeys() {
+    download(
+      exportGuardianKeys(guardianKeys),
+      "application/json",
+      `sigilpay-guardians-${guardianKeys.ml[0].fingerprint.slice(2, 10)}.json`
+    );
+    setKeysSaved(true);
+  }
+
+  async function handleLaunch() {
+    setStatus(null);
+    setStep(t("Preparing the campaign"));
+    let hash = "";
+    const onHash = (h) => setStatus({ hash: (hash = h) });
+    try {
+      const assetAddress = asset === "OKB" ? ZeroAddress : asset === "CUSTOM" ? tokenAddress.trim() : TOKENS[asset];
+      const token = await assetInfo(assetAddress);
+      const each = parseAmount(voucherAmount, token.decimals);
+      if (!each) throw new Error(t("Enter an amount above 0."));
+      const funding = each * BigInt(vouchers);
+
+      // Recipient codes depend on the campaign number, so this works from the next one.
+      const expectedId = await read.vault.nextCampaignId();
+      const salt = hexlify(randomBytes(16));
+      const list = isPrivate ? parseAndAuditRoster(rosterCsv, expectedId, 1, salt) : null;
+
+      if (assetAddress !== ZeroAddress) {
+        setStep(t("Approve the payment in your wallet"));
+        await approveToken(assetAddress, funding, wallet);
+      }
+      setStep(t("Confirm in your wallet"));
+      const entry = {
+        id: String(expectedId),
+        vault: DEPLOYED.vaultAddress,
+        mode,
+        title: title.trim(),
+        amount: amountText(each, token.decimals, 18),
+        symbol: token.symbol,
+        round: 1,
+        code: isPrivate ? "" : accessCode.trim(),
+        csv: isPrivate ? rosterCsv : "",
+        salt,
+      };
+      const { receipt } = await send({
+        contract: "vault",
+        call: "createCampaign",
+        args: [
+          {
+            title: entry.title,
+            asset: assetAddress,
+            voucherAmount: each,
+            expiresAt: Math.floor(Date.now() / 1000) + Number(days) * 86400,
+            openMerchants: merchantPolicy === "open",
+            merkleRoot: list ? list.merkleRoot : ZeroHash,
+            accessCodeHash: entry.code ? keccak256(toUtf8Bytes(entry.code)) : ZeroHash,
+            mlDsaGuardians: guardianKeys.ml.map((key) => key.fingerprint),
+            slhDsaColdGuardians: guardianKeys.slh.map((key) => key.fingerprint),
+            initialMerchants: merchantPolicy === "open" ? [] : shopList,
+            initialFunding: funding,
+          },
+        ],
+        wallet,
+        value: assetAddress === ZeroAddress ? funding : 0n,
+        onHash: (h) => {
+          onHash(h);
+          setStep(t("Waiting for X Layer"));
+          // Saved now, so the private codes survive if the page closes before the block does.
+          saveCampaign(entry);
+        },
+      });
+
+      const realId = campaignIdFrom(receipt);
+      if (realId !== expectedId) {
+        entry.id = String(realId);
+        saveCampaign(entry);
+        if (isPrivate) {
+          // Someone else's campaign took the number. Publish the list again under the right one.
+          setStep(t("Confirm once more to publish the recipient list"));
+          const fixed = parseAndAuditRoster(rosterCsv, realId, 2, salt);
+          const digest = computeGuardianDigest({
+            vaultAddress: DEPLOYED.vaultAddress,
+            campaignId: realId,
+            nonce: 0,
+            actionHash: solidityPackedKeccak256(["string", "bytes32"], ["ADVANCE_ROUND", fixed.merkleRoot]),
+          });
+          await send({
+            contract: "vault",
+            call: "guardianAdvanceRound",
+            args: [realId, fixed.merkleRoot, await signPair(guardianKeys.ml, [0, 1], digest, signMLDSA65)],
+            wallet,
+            onHash,
+          });
+          entry.round = 2;
+          saveCampaign(entry);
+        }
+      }
+      setMineList(myCampaigns());
+      setOpenId(entry.id);
+      setStatus({ hash, done: t("Campaign {number} is live", { number: entry.id }) });
+    } catch (err) {
+      setStatus({ hash, error: friendlyError(err) });
+    } finally {
+      setStep("");
+    }
+  }
+
+  async function handleRefund(id) {
+    setRefund((prev) => ({ ...prev, [id]: { busy: true } }));
+    let hash = "";
+    const update = (value) => setRefund((prev) => ({ ...prev, [id]: value }));
+    try {
+      await send({
+        contract: "vault",
+        call: "refundExpired",
+        args: [id],
+        wallet,
+        onHash: (h) => update({ busy: true, hash: (hash = h) }),
+      });
+      update({ hash, done: t("Unclaimed money returned to the sponsors") });
+      states.reload();
+    } catch (err) {
+      update({ hash, error: friendlyError(err) });
+    }
+  }
+
   const telegramShareUrl = `https://t.me/share/url?url=${encodeURIComponent(shareLink)}&text=${encodeURIComponent(
-    `Claim a ${voucherAmount} ${assetLabel} voucher and a free SigilPass on X Layer (code: ${accessCode}):`
+    t("Claim a {amount} {token} voucher and a free SigilPass on X Layer:", { amount: shownAmount, token: symbol })
   )}`;
   const xShareUrl = `https://twitter.com/intent/tweet?text=${encodeURIComponent(
-    `Just launched "${title}" on @XLayerOfficial with SigilPay. Claim a quantum-proof ${voucherAmount} ${assetLabel} voucher and a SigilPass: ${shareLink}`
+    `${t('Just launched "{title}" on @XLayerOfficial with SigilPay. Claim a quantum-proof {amount} {token} voucher and a SigilPass:', {
+      title: active?.title || title,
+      amount: shownAmount,
+      token: symbol,
+    })} ${shareLink}`
   )}`;
+
+  function stateTag(c) {
+    if (!c) return <Tag>{t("Loading")}</Tag>;
+    if (c.refunded) return <Tag>{t("Closed")}</Tag>;
+    if (c.frozen) return <Tag tone="blue">{t("Frozen")}</Tag>;
+    if (c.expiresAt <= Date.now() / 1000) return <Tag tone="amber">{t("Ended")}</Tag>;
+    return <Tag tone="green">{t("Open")}</Tag>;
+  }
 
   return (
     <div className="page">
       <PageHead
-        title="Campaign studio"
+        title={t("Campaign studio")}
         action={
-          <Segmented
-            label="Who can claim"
-            value={mode}
-            onChange={setMode}
-            options={[
-              { value: "private-merkle", label: "Private list" },
-              { value: "open-drop", label: "Public drop" },
-            ]}
-          />
+          !active && (
+            <Segmented
+              label={t("Who can claim")}
+              value={mode}
+              onChange={setMode}
+              options={[
+                { value: "private-merkle", label: t("Private list") },
+                { value: "open-drop", label: t("Public drop") },
+              ]}
+            />
+          )
         }
       >
         {isPrivate
-          ? "Pay a list of people without publishing who they are. Names stay in this browser."
-          : "Share one link. Each key can claim once."}
+          ? t("Pay a list of people without publishing who they are. Names stay in this browser.")
+          : t("Share one link. Each key can claim once.")}
       </PageHead>
 
-      <div className="split split-studio">
+      {LIVE && mineList.length > 0 && (
         <section className="panel">
-          <h2>Campaign</h2>
-          <Field label="Name">
-            <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} />
-          </Field>
-          <div className="form-row">
-            <Field label="Pay in">
-              <select className="input" value={asset} onChange={(e) => setAsset(e.target.value)}>
-                <option value="OKB">OKB</option>
-                <option value="USDT">USDT</option>
-                <option value="USDG">USDG</option>
-                <option value="CUSTOM">Another ERC-20 token</option>
-              </select>
-            </Field>
-            <Field label="Each voucher" error={Number(voucherAmount) > 0 ? "" : "Enter an amount above 0."}>
-              <input
-                className="input"
-                inputMode="decimal"
-                value={voucherAmount}
-                onChange={(e) => setVoucherAmount(e.target.value)}
-              />
-            </Field>
-          </div>
-          <Field
-            label="Where it can be spent"
-            hint={merchantPolicy === "allowlist" ? "Vouchers only work at the shops on your list." : "Any shop on X Layer can accept these vouchers."}
+          <SectionHead
+            title={t("Your campaigns")}
+            action={
+              active && (
+                <Button small onClick={() => setOpenId("")}>
+                  {t("Start a new one")}
+                </Button>
+              )
+            }
           >
-            <select className="input" value={merchantPolicy} onChange={(e) => setMerchantPolicy(e.target.value)}>
-              <option value="allowlist">Only shops you approve</option>
-              <option value="open">Any shop</option>
-            </select>
-          </Field>
-          {!isPrivate && (
-            <Field label="Access code" hint="Part of the link, so people don't have to type it.">
-              <input className="input code" spellCheck="false" value={accessCode} onChange={(e) => setAccessCode(e.target.value)} />
-            </Field>
-          )}
-          {isPrivate && (
-            <dl className="totals">
-              <div>
-                <dt>Recipients</dt>
-                <dd>{roster.totalCount}</dd>
-              </div>
-              <div>
-                <dt>Pool needed</dt>
-                <dd>
-                  {Number.isFinite(total) ? Number(total.toFixed(6)) : 0} {assetLabel}
-                </dd>
-              </div>
-            </dl>
-          )}
+            {t("Created in this browser. Private claim codes are kept here and nowhere else.")}
+          </SectionHead>
+          <ul className="mine">
+            {mineList.map((c) => {
+              const state = states.data?.[c.id];
+              const over = state && state.expiresAt <= Date.now() / 1000;
+              const pending = refund[c.id];
+              return (
+                <li key={c.id} className={c.id === openId ? "is-open" : ""}>
+                  <div>
+                    <strong>{c.title}</strong>
+                    <p>
+                      {t("No. {number}", { number: c.id })}
+                      {state &&
+                        ` · ${t("{claimed} claimed, {left} left", {
+                          claimed: state.claimCount,
+                          left: state.vouchersLeft,
+                        })} · ${dateText(state.expiresAt)}`}
+                    </p>
+                    <TxNotice status={pending} failTitle={t("The refund didn't go through")} />
+                  </div>
+                  {stateTag(state)}
+                  <div className="actions">
+                    {over && !state.refunded && state.unclaimedBalance > 0n && (
+                      <Button small busy={pending?.busy} onClick={() => (wallet ? handleRefund(c.id) : onConnectWallet())}>
+                        {wallet ? t("Return unclaimed money") : t("Connect to refund")}
+                      </Button>
+                    )}
+                    {c.id !== openId && (
+                      <Button small onClick={() => setOpenId(c.id)}>
+                        {c.csv ? t("Show cards") : t("Show link")}
+                      </Button>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
         </section>
+      )}
 
-        {isPrivate ? (
-          <section className="panel">
-            <div className="panel-title">
-              <h2>Recipients</h2>
-              {roster.warnings.length > 0 ? (
-                <Tag tone="amber">{roster.warnings.length} to check</Tag>
-              ) : (
-                roster.totalCount > 0 && <Tag tone="green">No duplicates</Tag>
+      {(!active || !isPrivate) && (
+        <div className="split split-studio">
+          {!active && (
+            <section className="panel">
+              <h2>{t("Campaign")}</h2>
+              <Field label={t("Name")}>
+                <input className="input" maxLength={80} value={title} onChange={(e) => setTitle(e.target.value)} />
+              </Field>
+              <div className="form-row">
+                <Field label={t("Pay in")}>
+                  <select className="input" value={asset} onChange={(e) => setAsset(e.target.value)}>
+                    <option value="OKB">OKB</option>
+                    <option value="USDT">USDT</option>
+                    <option value="USDG">USDG</option>
+                    <option value="CUSTOM">{t("Another ERC-20 token")}</option>
+                  </select>
+                </Field>
+                <Field label={t("Each voucher")} error={Number(voucherAmount) > 0 ? "" : t("Enter an amount above 0.")}>
+                  <input className="input" inputMode="decimal" value={voucherAmount} onChange={(e) => setVoucherAmount(e.target.value)} />
+                </Field>
+              </div>
+              {asset === "CUSTOM" && (
+                <Field label={t("Token address")} error={tokenOk || !tokenAddress ? "" : t("That isn't a valid address.")}>
+                  <input
+                    className="input code"
+                    placeholder="0x…"
+                    spellCheck="false"
+                    value={tokenAddress}
+                    onChange={(e) => setTokenAddress(e.target.value)}
+                  />
+                </Field>
               )}
-            </div>
-            {roster.totalCount > 0 ? (
-              <div className="table-scroll roster">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Name</th>
-                      <th>ID</th>
-                      <th>Contact</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {roster.recipients.map((r) => (
-                      <tr key={r.leaf} className={r.warnings.length ? "row-flag" : ""}>
-                        <td>
-                          {r.name}
-                          {r.warnings.map((w) => (
-                            <small key={w}>{w}</small>
-                          ))}
-                        </td>
-                        <td>{r.refId}</td>
-                        <td>{r.contact}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              <p className="empty">Paste a list below to see your recipients here.</p>
-            )}
-            <Field label="Edit the list" hint="One person per line: name, ID, contact.">
-              <textarea
-                className="input code"
-                rows={5}
-                spellCheck="false"
-                value={rosterCsv}
-                onChange={(e) => setRosterCsv(e.target.value)}
-              />
-            </Field>
-            <div className="commitment">
-              <div>
-                <strong>What goes onchain</strong>
-                <span className="hash hash-full">{roster.merkleRoot}</span>
-              </div>
-              <CopyButton text={roster.merkleRoot} what="Copying the hash" />
-            </div>
-          </section>
-        ) : (
-          <section className="panel panel-green">
-            <h2>Share the drop</h2>
-            <Voucher
-              kind={title || "Untitled campaign"}
-              serial={accessCode}
-              value={voucherAmount || "0"}
-              unit={assetLabel}
-              rows={[
-                ["Spend at", merchantPolicy === "allowlist" ? "Approved shops" : "Any shop"],
-                ["Limit", "One for each key"],
-              ]}
-              hash={dropHash}
-              sigilLabel="Pattern drawn from this drop's link"
-            />
-            <p className="link-box hash">{shareLink}</p>
-            <div className="actions">
-              <CopyButton text={shareLink} label="Copy link" what="Copying the link" />
-              <a className="btn btn-sm" href={telegramShareUrl} target="_blank" rel="noreferrer">
-                <Send size={15} /> Telegram
-              </a>
-              <a className="btn btn-sm" href={xShareUrl} target="_blank" rel="noreferrer">
-                Post on X
-              </a>
-            </div>
-            <ul className="plain-list">
-              <li>A first claim also mints a SigilPass.</li>
-              <li>After the campaign ends, unclaimed money is split between sponsors by what each put in.</li>
-            </ul>
-          </section>
-        )}
-      </div>
+              {LIVE && (
+                <div className="form-row">
+                  {!isPrivate && (
+                    <Field label={t("Number of vouchers")} error={countOk ? "" : t("Use a whole number, such as 10.")}>
+                      <input className="input" inputMode="numeric" value={count} onChange={(e) => setCount(e.target.value)} />
+                    </Field>
+                  )}
+                  <Field label={t("Open for how many days")} error={daysOk ? "" : t("Use a whole number, such as 10.")}>
+                    <input className="input" inputMode="numeric" value={days} onChange={(e) => setDays(e.target.value)} />
+                  </Field>
+                </div>
+              )}
+              <Field
+                label={t("Where it can be spent")}
+                hint={
+                  merchantPolicy === "allowlist"
+                    ? t("Vouchers only work at the shops on your list.")
+                    : t("Any shop on X Layer can accept these vouchers.")
+                }
+              >
+                <select className="input" value={merchantPolicy} onChange={(e) => setMerchantPolicy(e.target.value)}>
+                  <option value="allowlist">{t("Only shops you approve")}</option>
+                  <option value="open">{t("Any shop")}</option>
+                </select>
+              </Field>
+              {LIVE && merchantPolicy === "allowlist" && (
+                <Field
+                  label={t("Approved shops")}
+                  hint={t("One address per line. Guardians can add more later.")}
+                  error={shopsOk ? "" : t("One of these isn't a valid address.")}
+                >
+                  <textarea
+                    className="input code"
+                    rows={2}
+                    placeholder="0x…"
+                    spellCheck="false"
+                    value={shops}
+                    onChange={(e) => setShops(e.target.value)}
+                  />
+                </Field>
+              )}
+              {!isPrivate && (
+                <Field label={t("Access code")} hint={t("Part of the link, so people don't have to type it.")}>
+                  <input className="input code" spellCheck="false" value={accessCode} onChange={(e) => setAccessCode(e.target.value)} />
+                </Field>
+              )}
+              {(isPrivate || LIVE) && (
+                <dl className="totals">
+                  <div>
+                    <dt>{isPrivate ? t("Recipients") : t("Vouchers")}</dt>
+                    <dd>{Number.isFinite(vouchers) ? vouchers : 0}</dd>
+                  </div>
+                  <div>
+                    <dt>{t("Pool needed")}</dt>
+                    <dd>
+                      {Number.isFinite(total) ? Number(total.toFixed(6)) : 0} {symbol}
+                    </dd>
+                  </div>
+                </dl>
+              )}
+            </section>
+          )}
 
-      {isPrivate && roster.recipients.length > 0 && (
+          {isPrivate ? (
+            <section className="panel">
+              <div className="panel-title">
+                <h2>{t("Recipients")}</h2>
+                {roster.warnings.length > 0 ? (
+                  <Tag tone="amber">{t("{count} to check", { count: roster.warnings.length })}</Tag>
+                ) : (
+                  roster.totalCount > 0 && <Tag tone="green">{t("No duplicates")}</Tag>
+                )}
+              </div>
+              {roster.totalCount > 0 ? (
+                <div className="table-scroll roster">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>{t("Name")}</th>
+                        <th>{t("ID")}</th>
+                        <th>{t("Contact")}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {roster.recipients.map((r) => (
+                        <tr key={r.leaf} className={r.warnings.length ? "row-flag" : ""}>
+                          <td>
+                            {r.name}
+                            {r.warnings.map((w) => (
+                              <small key={w}>{w}</small>
+                            ))}
+                          </td>
+                          <td>{r.refId}</td>
+                          <td>{r.contact}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <p className="empty">{t("Paste a list below to see your recipients here.")}</p>
+              )}
+              <Field label={t("Edit the list")} hint={t("One person per line: name, ID, contact.")}>
+                <textarea
+                  className="input code"
+                  rows={5}
+                  spellCheck="false"
+                  value={rosterCsv}
+                  onChange={(e) => setRosterCsv(e.target.value)}
+                />
+              </Field>
+              {!LIVE && (
+                <div className="commitment">
+                  <div>
+                    <strong>{t("What goes onchain")}</strong>
+                    <span className="hash hash-full">{roster.merkleRoot}</span>
+                  </div>
+                  <CopyButton text={roster.merkleRoot} />
+                </div>
+              )}
+            </section>
+          ) : (
+            <section className="panel panel-green">
+              <h2>{t("Share the drop")}</h2>
+              <Voucher
+                kind={active?.title || title || t("Untitled campaign")}
+                serial={shareCode}
+                value={shownAmount || "0"}
+                unit={symbol}
+                rows={[
+                  [t("Spend at"), merchantPolicy === "allowlist" && !active ? t("Approved shops") : t("Any shop")],
+                  [t("Limit"), t("One for each key")],
+                ]}
+                hash={dropHash}
+                sigilLabel={t("Pattern drawn from this drop's link")}
+              />
+              {linksWork ? (
+                <>
+                  <p className="link-box hash">{shareLink}</p>
+                  <div className="actions">
+                    <CopyButton text={shareLink} label={t("Copy link")} />
+                    <a className="btn btn-sm" href={telegramShareUrl} target="_blank" rel="noreferrer">
+                      <Send size={15} /> Telegram
+                    </a>
+                    <a className="btn btn-sm" href={xShareUrl} target="_blank" rel="noreferrer">
+                      {t("Post on X")}
+                    </a>
+                  </div>
+                </>
+              ) : (
+                <p className="link-box">{t("Your link appears here once the campaign is funded.")}</p>
+              )}
+              <ul className="plain-list">
+                <li>{t("A first claim also mints a SigilPass.")}</li>
+                <li>{t("After the campaign ends, unclaimed money is split between sponsors by what each put in.")}</li>
+              </ul>
+            </section>
+          )}
+        </div>
+      )}
+
+      {isPrivate && linksWork && roster.recipients.length > 0 && (
         <section className="section print-area">
           <SectionHead
-            title="Voucher cards"
+            title={t("Voucher cards")}
             action={
               <Button small icon={Printer} onClick={() => window.print()}>
-                Print all {roster.totalCount}
+                {t("Print all {count}", { count: roster.totalCount })}
               </Button>
             }
           >
-            Print a card or copy a private link for each person. Names never go onchain.
+            {t("Print a card or copy a private link for each person. Names never go onchain.")}
           </SectionHead>
           <div className="cards">
             {roster.recipients.map((r, i) => (
               <article key={r.leaf} className={`card-ticket ${i >= PREVIEW_CARDS && !showAllCards ? "print-only" : ""}`}>
-                {cardQrs[r.leaf] ? <img src={cardQrs[r.leaf]} alt={`Claim code for ${r.name}`} /> : <span className="qr-blank" />}
+                {cardQrs[r.leaf] ? (
+                  <img src={cardQrs[r.leaf]} alt={t("Claim code for {name}", { name: r.name })} />
+                ) : (
+                  <span className="qr-blank" />
+                )}
                 <div>
                   <strong className="card-value">
-                    {voucherAmount || "0"} {assetLabel}
+                    {shownAmount || "0"} {symbol}
                   </strong>
                   <span>{r.name}</span>
                   <span className="hash">{r.secret}</span>
                 </div>
                 <div className="card-copy">
-                  <CopyButton text={claimLink(r.secret)} label="Copy link" what="Copying the link" />
+                  <CopyButton text={linkFor(r.secret, r.proof)} label={t("Copy link")} />
                 </div>
               </article>
             ))}
           </div>
           {roster.totalCount > PREVIEW_CARDS && (
             <button type="button" className="link" onClick={() => setShowAllCards((v) => !v)}>
-              {showAllCards ? "Show fewer" : `Show all ${roster.totalCount} cards`}
+              {showAllCards ? t("Show fewer") : t("Show all {count} cards", { count: roster.totalCount })}
             </button>
           )}
         </section>
       )}
 
-      <section className="section">
-        <SectionHead
-          title="Guardian keys"
-          action={
-            <Button small icon={KeyRound} busy={guardiansBusy} onClick={handleGenerateGuardians}>
-              {guardiansBusy ? "Creating keys" : guardians ? "Create new keys" : "Create six keys"}
-            </Button>
-          }
-        >
-          Everyday keys run the campaign. Cold keys can freeze it. Each action needs two of three.
-        </SectionHead>
-        <div className="split">
-          {[
-            { name: "Everyday keys", tone: "green", keys: guardians?.ml },
-            { name: "Cold keys", tone: "blue", keys: guardians?.slh },
-          ].map((set) => (
-            <div key={set.name} className="keyset">
-              <h3>{set.name}</h3>
-              <ul>
-                {[0, 1, 2].map((i) => (
-                  <li key={i}>
-                    <Sigil hash={set.keys?.[i].fingerprint} size={56} tone={set.tone} />
-                    {set.keys ? <Hash value={set.keys[i].fingerprint} head={6} tail={4} /> : <span>Not created</span>}
-                  </li>
-                ))}
-              </ul>
+      {!active && (
+        <section className="section">
+          <SectionHead
+            title={t("Guardian keys")}
+            action={
+              <Button small icon={KeyRound} busy={guardiansBusy} disabled={!!step} onClick={handleGenerateGuardians}>
+                {guardiansBusy ? t("Creating keys") : guardianKeys ? t("Create new keys") : t("Create six keys")}
+              </Button>
+            }
+          >
+            {t("Everyday keys run the campaign. Cold keys can freeze it. Each action needs two of three.")}
+          </SectionHead>
+          <div className="split">
+            {KEY_SETS.map((set) => {
+              const keys = guardianKeys?.[set.from];
+              return (
+                <div key={set.name} className="keyset">
+                  <h3>{t(set.name)}</h3>
+                  <ul>
+                    {[0, 1, 2].map((i) => (
+                      <li key={i}>
+                        <Sigil hash={keys?.[i].fingerprint} size={56} tone={set.tone} />
+                        {keys ? <Hash value={keys[i].fingerprint} head={6} tail={4} /> : <span>{t("Not created")}</span>}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              );
+            })}
+          </div>
+          {guardianKeys && (
+            <div className="actions keys-save">
+              <Button small icon={Download} onClick={handleSaveKeys}>
+                {keysSaved ? t("Save the key file again") : t("Save the key file")}
+              </Button>
+              <p>{t("These keys aren't stored here. Without the file, nobody can freeze or manage the campaign.")}</p>
             </div>
-          ))}
-        </div>
-      </section>
+          )}
+        </section>
+      )}
+
+      {LIVE && !active && (
+        <section className="section panel">
+          <SectionHead title={t("Fund and launch")}>
+            {t("Your wallet puts {amount} {token} into the pool. Unclaimed money comes back after the campaign ends.", {
+              amount: Number.isFinite(total) ? Number(total.toFixed(6)) : 0,
+              token: symbol,
+            })}
+          </SectionHead>
+          <div className="actions">
+            {wallet ? (
+              <Button
+                variant="primary"
+                icon={Rocket}
+                busy={!!step}
+                disabled={!!step || !draftOk || !guardianKeys || !keysSaved}
+                onClick={handleLaunch}
+              >
+                {step || t("Fund and launch")}
+              </Button>
+            ) : (
+              <Button variant="primary" onClick={onConnectWallet}>
+                {t("Connect a wallet to launch")}
+              </Button>
+            )}
+          </div>
+          {wallet && !step && (!guardianKeys || !keysSaved) && (
+            <p className="care-note">
+              {guardianKeys ? t("Save the guardian key file first.") : t("Create the guardian keys first.")}
+            </p>
+          )}
+          <TxNotice status={status?.done ? null : status} failTitle={t("The campaign wasn't created")} />
+        </section>
+      )}
+      {active && status?.done && (
+        <section className="section">
+          <TxNotice status={status} />
+          {isPrivate && <Notice title={t("Print or copy the cards above. The codes are only in this browser.")} />}
+        </section>
+      )}
     </div>
   );
 }

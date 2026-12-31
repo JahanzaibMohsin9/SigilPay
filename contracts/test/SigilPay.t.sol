@@ -208,6 +208,8 @@ contract SigilPayTest is Test {
         assertEq(bal, 50e6);
         assertTrue(active);
         assertTrue(sbt.hasPass(alice));
+        (, , uint32 txCount, ) = sbt.passData(sbt.tokenOfOwner(alice));
+        assertEq(txCount, 1, "one claim is one verified transaction");
 
         // Double claim must revert
         vm.expectRevert(SigilVault.NullifierAlreadyUsed.selector);

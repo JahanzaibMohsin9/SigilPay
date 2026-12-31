@@ -199,7 +199,9 @@ contract SigilPassSBT is IERC5192 {
         }
         // A retired key can still claim vouchers, it just doesn't earn a pass.
         if (retiredKey[mlDsaKeyHash]) return 0;
-        return _mint(recipient, mlDsaKeyHash, tier);
+        tokenId = _mint(recipient, mlDsaKeyHash, tier);
+        // The vault records the claim itself right after this, so it isn't counted twice.
+        passData[tokenId].verifiedTxCount = 0;
     }
 
     /// @notice Increments the user's verified PQ transaction count on their SBT.

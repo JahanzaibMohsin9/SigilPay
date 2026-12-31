@@ -1,0 +1,105 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { keccak256, toUtf8Bytes, getBytes } from "ethers";
+import { toXkoAddress, toEvmAddress } from "../src/lib/xlayer.js";
+import {
+  generateMLDSA65,
+  signMLDSA65,
+  verifyMLDSA65Local,
+  encodeMLDSA65Calldata,
+  generateSLHDSA128s,
+  signSLHDSA128s,
+  verifySLHDSA128sLocal,
+  encodeSLHDSACalldata,
+  PQ_CONSTANTS,
+} from "../src/lib/pq.js";
+import {
+  buildMerkleTree,
+  verifyMerkleProof,
+  parseAndAuditRoster,
+  computeCommercialFeeSplit,
+  computeProRataRefunds,
+} from "../src/lib/merkle.js";
+
+test("XKO <-> EVM address conversion matches X Layer SDK spec", () => {
+  const evm = "0x70586BeEB7b7Aa2e7966DF9c8493C6CbFd75C625";
+  const xko = toXkoAddress(evm);
+  assert.equal(xko, "XKO70586BeEB7b7Aa2e7966DF9c8493C6CbFd75C625");
+  assert.equal(toEvmAddress(xko), evm);
+  assert.equal(toEvmAddress(xko.toLowerCase()), evm);
+});
+
+test("ML-DSA-65 keygen, signing, tamper rejection, and 5293-byte calldata layout", () => {
+  const kp = generateMLDSA65();
+  assert.equal(kp.publicKey.length, PQ_CONSTANTS.ML_DSA_65_PK_LEN);
+
+  const digest = keccak256(toUtf8Bytes("SigilPay::UnitTest::MLDSA65"));
+  const { signature } = signMLDSA65(digest, kp.secretKey);
+  assert.equal(signature.length, PQ_CONSTANTS.ML_DSA_65_SIG_LEN);
+  assert.equal(verifyMLDSA65Local(kp.publicKey, signature, digest), true);
+
+  // Flip 1 bit -> must reject
+  const badSig = new Uint8Array(signature);
+  badSig[10] ^= 0x01;
+  assert.equal(verifyMLDSA65Local(kp.publicKey, badSig, digest), false);
+
+  const calldataHex = encodeMLDSA65Calldata(kp.publicKey, signature, digest);
+  assert.equal(getBytes(calldataHex).length, 1952 + 3309 + 32);
+});
+
+test("SLH-DSA-SHA2-128s keygen, signing, tamper rejection, and 7920-byte calldata layout", () => {
+  const kp = generateSLHDSA128s();
+  assert.equal(kp.publicKey.length, PQ_CONSTANTS.SLH_DSA_PK_LEN);
+
+  const digest = keccak256(toUtf8Bytes("SigilPay::UnitTest::SLHDSA"));
+  const { signature } = signSLHDSA128s(digest, kp.secretKey);
+  assert.equal(signature.length, PQ_CONSTANTS.SLH_DSA_SIG_LEN);
+  assert.equal(verifySLHDSA128sLocal(kp.publicKey, digest, signature), true);
+
+  const badSig = new Uint8Array(signature);
+  badSig[0] ^= 0x80;
+  assert.equal(verifySLHDSA128sLocal(kp.publicKey, digest, badSig), false);
+
+  const calldataHex = encodeSLHDSACalldata(kp.publicKey, digest, signature);
+  assert.equal(getBytes(calldataHex).length, 32 + 32 + 7856);
+});
+
+test("Sorted-pair Merkle tree verifies every leaf and rejects forged proofs", () => {
+  const leaves = Array.from({ length: 11 }, (_, i) => keccak256(toUtf8Bytes(`leaf-${i}`)));
+  const tree = buildMerkleTree(leaves);
+  for (let i = 0; i < leaves.length; i++) {
+    assert.equal(verifyMerkleProof(tree.getProof(i), tree.root, leaves[i]), true);
+  }
+  const fakeLeaf = keccak256(toUtf8Bytes("not-in-tree"));
+  assert.equal(verifyMerkleProof(tree.getProof(0), tree.root, fakeLeaf), false);
+});
+
+test("Roster audit detects duplicate IDs, shared contacts, and fuzzy names locally", () => {
+  const csv = [
+    "Name,ID,Contact",
+    "Amina Hassan,USR-101,+15550101",
+    "Amna Hassan,USR-102,+15550102",
+    "Carlos Rivera,USR-101,+15550103",
+    "Lin Wei,USR-104,+15550101",
+  ].join("\n");
+
+  const audit = parseAndAuditRoster(csv, 1, 1);
+  assert.equal(audit.totalCount, 4);
+  assert.ok(audit.warnings.length >= 3);
+  assert.ok(audit.recipients.every((r) => verifyMerkleProof(r.proof, audit.merkleRoot, r.leaf)));
+});
+
+test("Commercial 0.50% fee split and dust-free pro-rata sponsor refunds add up to 0 wei dust", () => {
+  const split = computeCommercialFeeSplit(20_000_000n, 50n); // 20 USDT
+  assert.equal(split.fee, 100_000n); // 0.10 USDT
+  assert.equal(split.merchantNet, 19_900_000n); // 19.90 USDT
+  assert.equal(split.fee + split.merchantNet, 20_000_000n);
+
+  const refunds = computeProRataRefunds(1_833_333_333_333_333_333n, [
+    { sponsor: "A", amount: 1_500_000_000_000_000_000n },
+    { sponsor: "B", amount: 333_333_333_333_333_333n },
+    { sponsor: "C", amount: 500_000_000_000_000_000n },
+  ]);
+  const sum = refunds.reduce((acc, r) => acc + r.refund, 0n);
+  assert.equal(sum, 1_833_333_333_333_333_333n);
+});

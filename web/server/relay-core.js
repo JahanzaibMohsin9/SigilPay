@@ -1,0 +1,216 @@
+import { Interface, getAddress, getBytes, isHexString, keccak256 } from "ethers";
+import {
+  SIGIL_SBT_ABI,
+  SIGIL_VAULT_ABI,
+  computeClaimDigest,
+  computeLinkWalletDigest,
+  computeRedeemDigest,
+  computeRotateKeyDigest,
+  computeSbtMintDigest,
+} from "../src/lib/contracts.js";
+import { verifyMLDSA65Local, verifySLHDSA128sLocal } from "../src/lib/pq.js";
+
+const vaultAbi = new Interface(SIGIL_VAULT_ABI);
+const sbtAbi = new Interface(SIGIL_SBT_ABI);
+
+export const MAX_BATCH = 8;
+// Eight signed bills are about 47 KB, which is 95,000 hex characters.
+export const MAX_DATA_CHARS = 200_000;
+
+/** An error whose message is safe to show, with the HTTP status to send. */
+export class RelayError extends Error {
+  constructor(status, code, message) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+const refuse = (status, code, message) => {
+  throw new RelayError(status, code, message);
+};
+
+const keyHash = (hex) => keccak256(hex).toLowerCase();
+
+function requireMl(pk, sig, digest) {
+  if (!verifyMLDSA65Local(getBytes(pk), getBytes(sig), digest)) {
+    refuse(422, "BAD_SIGNATURE", "The signature doesn't match this request.");
+  }
+}
+
+function checkBill(req, vaultAddress) {
+  requireMl(
+    req.mlDsaPubKey,
+    req.mlDsaSig,
+    computeRedeemDigest({
+      vaultAddress,
+      voucherId: req.voucherId,
+      merchant: req.merchant,
+      amount: req.amount,
+      billId: req.billId,
+      nonce: req.nonce,
+      deadline: req.deadline,
+    })
+  );
+  return keyHash(req.mlDsaPubKey);
+}
+
+/**
+ * The only calls the relayer will ever pay for. Each entry checks the post-quantum signature
+ * in this process and returns the fingerprints of the keys involved, for rate limiting.
+ */
+const ALLOWED = {
+  vault: {
+    async claimVoucher(a, { chain, vaultAddress }) {
+      const round = await chain.campaignRound(a.campaignId);
+      const mlDsaKeyHash = keyHash(a.mlDsaPubKey);
+      requireMl(
+        a.mlDsaPubKey,
+        a.mlDsaSig,
+        computeClaimDigest({
+          vaultAddress,
+          campaignId: a.campaignId,
+          round,
+          nullifier: a.nullifier,
+          mlDsaKeyHash,
+          owner: a.owner,
+        })
+      );
+      return [mlDsaKeyHash];
+    },
+    async redeemVoucher(a, { vaultAddress }) {
+      return [checkBill(a.req, vaultAddress)];
+    },
+    async batchRedeemVouchers(a, { vaultAddress }) {
+      if (a.reqs.length === 0 || a.reqs.length > MAX_BATCH) {
+        refuse(400, "BAD_BATCH", `Send between 1 and ${MAX_BATCH} bills at a time.`);
+      }
+      return [...new Set(a.reqs.map((r) => checkBill(r, vaultAddress)))];
+    },
+  },
+  sbt: {
+    async mintWithProof(a, { sbtAddress }) {
+      const mlDsaKeyHash = keyHash(a.mlDsaPubKey);
+      requireMl(a.mlDsaPubKey, a.mlDsaSig, computeSbtMintDigest({ sbtAddress, recipient: a.recipient, mlDsaKeyHash }));
+      return [mlDsaKeyHash];
+    },
+    async linkWallet(a, { chain, sbtAddress }) {
+      const mlDsaKeyHash = keyHash(a.mlDsaPubKey);
+      const { tokenId, nonce } = await chain.passOfKey(mlDsaKeyHash);
+      requireMl(
+        a.mlDsaPubKey,
+        a.mlDsaSig,
+        computeLinkWalletDigest({ sbtAddress, tokenId, mlDsaKeyHash, newOwner: a.newOwner, nonce })
+      );
+      return [mlDsaKeyHash];
+    },
+    async rotateKeyWithSLHDSA(a, { chain, sbtAddress }) {
+      const { mlDsaKeyHash, nonce } = await chain.passById(a.tokenId);
+      const newKeyHash = keyHash(a.newMlDsaPubKey);
+      const digest = computeRotateKeyDigest({
+        sbtAddress,
+        tokenId: a.tokenId,
+        mlDsaKeyHash,
+        newKeyHash,
+        nextRecoveryHash: a.nextRecoveryHash,
+        nonce,
+      });
+      requireMl(a.newMlDsaPubKey, a.newMlDsaSig, digest);
+      if (!verifySLHDSA128sLocal(getBytes(a.slhDsaPubKey), digest, getBytes(a.slhDsaSig))) {
+        refuse(422, "BAD_SIGNATURE", "The recovery signature doesn't match this request.");
+      }
+      return [newKeyHash, keyHash(a.slhDsaPubKey)];
+    },
+  },
+};
+
+export const ALLOWED_CALLS = Object.entries(ALLOWED).flatMap(([target, fns]) =>
+  Object.keys(fns).map((name) => `${target}.${name}`)
+);
+
+/** Decodes calldata and refuses anything that isn't an allowed call to a SigilPay contract. */
+export function decodeCall({ to, data }, { vaultAddress, sbtAddress }) {
+  if (typeof to !== "string" || typeof data !== "string") refuse(400, "BAD_REQUEST", "Send `to` and `data`.");
+  if (data.length > MAX_DATA_CHARS) refuse(413, "TOO_LARGE", "That request is too large.");
+  if (!isHexString(data) || data.length < 10) refuse(400, "BAD_REQUEST", "`data` must be hex calldata.");
+
+  let address;
+  try {
+    address = getAddress(to);
+  } catch {
+    refuse(400, "BAD_REQUEST", "`to` isn't an address.");
+  }
+  const target =
+    address === getAddress(vaultAddress) ? "vault" : address === getAddress(sbtAddress) ? "sbt" : null;
+  if (!target) refuse(403, "NOT_ALLOWED", "The relayer only calls SigilPay contracts.");
+
+  const abi = target === "vault" ? vaultAbi : sbtAbi;
+  const fragment = abi.getFunction(data.slice(0, 10));
+  if (!fragment || !Object.hasOwn(ALLOWED[target], fragment.name)) {
+    refuse(403, "NOT_ALLOWED", "The relayer doesn't pay for that call.");
+  }
+  let args;
+  try {
+    args = abi.decodeFunctionData(fragment, data);
+    // Re-encoding must give the same bytes, so nothing extra can be smuggled in and paid for.
+    if (abi.encodeFunctionData(fragment, args).toLowerCase() !== data.toLowerCase()) throw new Error("not canonical");
+  } catch {
+    refuse(400, "BAD_REQUEST", "The calldata couldn't be read.");
+  }
+  return { target, name: fragment.name, args, to: address };
+}
+
+/** Name of the custom error in a revert, if it is one of ours. */
+export function revertName(err) {
+  const data = err?.data ?? err?.info?.error?.data ?? err?.error?.data;
+  const hex = typeof data === "string" ? data : data?.data;
+  if (!isHexString(hex) || hex.length < 10) return "";
+  for (const abi of [vaultAbi, sbtAbi]) {
+    try {
+      const parsed = abi.parseError(hex);
+      if (parsed) return parsed.name;
+    } catch {
+      // Not in this ABI.
+    }
+  }
+  return "";
+}
+
+/**
+ * Handles one relay request. Order matters: cheap checks first, then rate limits, then the
+ * signature, then a dry run. Only a call that would succeed is ever signed and paid for.
+ */
+export async function relay({ body, ip }, { config, chain, limiter }) {
+  const call = decodeCall(body ?? {}, config);
+  await limiter.check(`ip:${ip}`, config.limits.perIp);
+
+  const keys = await ALLOWED[call.target][call.name](call.args, { ...config, chain });
+  for (const key of keys) await limiter.check(`key:${key}`, config.limits.perKey);
+
+  const fingerprint = keccak256(body.data);
+  const earlier = await limiter.recall(fingerprint);
+  if (earlier) return { hash: earlier, repeated: true };
+
+  let gas;
+  try {
+    gas = await chain.estimateGas(call.to, body.data);
+  } catch (err) {
+    const name = revertName(err);
+    if (name) refuse(409, name, `The contract would refuse this: ${name}.`);
+    throw err;
+  }
+  const gasLimit = (gas * 120n) / 100n;
+  if (gasLimit > config.limits.maxGas) refuse(422, "TOO_EXPENSIVE", "That call uses more gas than the relayer covers.");
+
+  const { gasPrice, balance } = await chain.funds();
+  if (gasPrice > config.limits.maxGasPrice) refuse(503, "GAS_PRICE_HIGH", "Gas is unusually expensive. Try again later.");
+  if (balance < gasLimit * gasPrice + config.limits.minBalance) {
+    refuse(503, "OUT_OF_FUNDS", "The relayer is out of gas money. Connect a wallet to send this yourself.");
+  }
+
+  // Counted last, so refused requests don't use up everyone's daily allowance.
+  await limiter.check("all", config.limits.global);
+  const hash = await chain.send(call.to, body.data, gasLimit, gasPrice);
+  await limiter.remember(fingerprint, hash);
+  return { hash };
+}

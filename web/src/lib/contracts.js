@@ -25,7 +25,43 @@ export const SIGIL_VAULT_ABI = [
   "function redeemWithPass(bytes32 passId, address merchant, uint256 amount, bytes32 billId, uint64 deadline, bytes passMlDsaPubKey, bytes passMlDsaSig)",
   "function guardianSetMerchant(uint256 campaignId, address merchant, bool approved, tuple(bytes pkA, bytes sigA, bytes pkB, bytes sigB) sigs)",
   "function coldSetFrozen(uint256 campaignId, bool frozen, tuple(bytes pkA, bytes sigA, bytes pkB, bytes sigB) sigs)",
+  "function guardianAdvanceRound(uint256 campaignId, bytes32 newMerkleRoot, tuple(bytes pkA, bytes sigA, bytes pkB, bytes sigB) sigs)",
+  "function nullifierUsed(uint256 campaignId, bytes32 nullifier) view returns (bool)",
   "function refundExpired(uint256 campaignId)",
+  "event CampaignCreated(uint256 indexed campaignId, address indexed creator, address indexed asset, uint256 voucherAmount, uint256 initialFunding, uint64 expiresAt, bytes32 merkleRoot, string title)",
+  "error Reentrancy()",
+  "error InvalidFee()",
+  "error ZeroAddress()",
+  "error InvalidAmount()",
+  "error InvalidExpiry()",
+  "error DuplicateGuardian()",
+  "error CampaignNotFound()",
+  "error CampaignFrozen()",
+  "error CampaignExpired()",
+  "error CampaignNotExpired()",
+  "error CampaignAlreadyRefunded()",
+  "error NothingToRefund()",
+  "error InvalidMerkleProof()",
+  "error InvalidAccessCode()",
+  "error NullifierAlreadyUsed()",
+  "error InsufficientPoolBalance()",
+  "error InvalidMLDSASignature()",
+  "error InvalidSLHDSASignature()",
+  "error UnauthorizedGuardian()",
+  "error DuplicateGuardianSigner()",
+  "error VoucherInactive()",
+  "error MerchantNotApproved()",
+  "error BillAlreadySettled()",
+  "error BillExpired()",
+  "error InvalidNonce()",
+  "error InsufficientVoucherBalance()",
+  "error PassInactive()",
+  "error PassExpired()",
+  "error PassLimitExceeded()",
+  "error PassMerchantMismatch()",
+  "error TokenTransferFailed()",
+  "error NativeTransferFailed()",
+  "error UnexpectedMsgValue()",
 ];
 
 export const SIGIL_SBT_ABI = [
@@ -40,6 +76,27 @@ export const SIGIL_SBT_ABI = [
   "function tokenURI(uint256 tokenId) view returns (string)",
   "function mintDigest(address recipient, bytes32 mlDsaKeyHash) view returns (bytes32)",
   "function mintWithProof(address recipient, bytes mlDsaPubKey, bytes mlDsaSig) returns (uint256)",
+  "function ownerOf(uint256 tokenId) view returns (address)",
+  "function passNonce(uint256 tokenId) view returns (uint64)",
+  "function recoveryHashOf(uint256 tokenId) view returns (bytes32)",
+  "function retiredKey(bytes32 keyHash) view returns (bool)",
+  "function linkWallet(address newOwner, bytes mlDsaPubKey, bytes mlDsaSig) returns (uint256)",
+  "function setRecoveryKey(bytes32 slhDsaRecoveryHash, bytes mlDsaPubKey, bytes mlDsaSig) returns (uint256)",
+  "function rotateKeyWithSLHDSA(uint256 tokenId, bytes32 nextRecoveryHash, bytes newMlDsaPubKey, bytes newMlDsaSig, bytes slhDsaPubKey, bytes slhDsaSig)",
+  "error SoulboundTransferBlocked()",
+  "error AlreadyHasPass()",
+  "error KeyAlreadyBound()",
+  "error InvalidMLDSAProof()",
+  "error Unauthorized()",
+  "error TokenDoesNotExist()",
+  "error VaultAlreadySet()",
+  "error ZeroAddress()",
+  "error ZeroRecoveryHash()",
+  "error RecoveryAlreadySet()",
+  "error NoRecoveryKey()",
+  "error WrongRecoveryKey()",
+  "error InvalidSLHDSAProof()",
+  "error KeyRetired()",
 ];
 
 // ---- Exact Client-Side Domain-Separated Digest Builders (Mirroring Solidity Byte-for-Byte) ----
@@ -130,5 +187,93 @@ export function computeGuardianDigest({
   return solidityPackedKeccak256(
     ["string", "uint256", "address", "uint256", "uint64", "bytes32"],
     ["SIGIL_GUARDIAN_V1", BigInt(chainId), vaultAddress, BigInt(campaignId), BigInt(nonce), actionHash]
+  );
+}
+
+export function computePassId(voucherId, passKeyHash) {
+  return solidityPackedKeccak256(["string", "bytes32", "bytes32"], ["SIGIL_PASS_V1", voucherId, passKeyHash]);
+}
+
+export function computeGrantPassDigest({
+  chainId = XLAYER_MAINNET.chainId,
+  vaultAddress,
+  voucherId,
+  passKeyHash,
+  merchantLimit,
+  maxAmount,
+  maxUses,
+  expiresAt,
+  nonce,
+}) {
+  return solidityPackedKeccak256(
+    ["string", "uint256", "address", "bytes32", "bytes32", "address", "uint256", "uint32", "uint64", "uint64"],
+    ["SIGIL_GRANT_PASS_V1", chainId, vaultAddress, voucherId, passKeyHash, merchantLimit, maxAmount, maxUses, expiresAt, nonce]
+  );
+}
+
+export function computeRevokePassDigest({ chainId = XLAYER_MAINNET.chainId, vaultAddress, voucherId, passId, nonce }) {
+  return solidityPackedKeccak256(
+    ["string", "uint256", "address", "bytes32", "bytes32", "uint64"],
+    ["SIGIL_REVOKE_PASS_V1", chainId, vaultAddress, voucherId, passId, nonce]
+  );
+}
+
+export function computePassRedeemDigest({
+  chainId = XLAYER_MAINNET.chainId,
+  vaultAddress,
+  passId,
+  merchant,
+  amount,
+  billId,
+  uses,
+  deadline,
+}) {
+  return solidityPackedKeccak256(
+    ["string", "uint256", "address", "bytes32", "address", "uint256", "bytes32", "uint32", "uint64"],
+    ["SIGIL_PASS_REDEEM_V1", chainId, vaultAddress, passId, merchant, amount, billId, uses, deadline]
+  );
+}
+
+export function computeLinkWalletDigest({
+  chainId = XLAYER_MAINNET.chainId,
+  sbtAddress,
+  tokenId,
+  mlDsaKeyHash,
+  newOwner,
+  nonce,
+}) {
+  return solidityPackedKeccak256(
+    ["string", "uint256", "address", "uint256", "bytes32", "address", "uint64"],
+    ["SIGILPASS_LINK_WALLET_V1", chainId, sbtAddress, tokenId, mlDsaKeyHash, newOwner, nonce]
+  );
+}
+
+export function computeSetRecoveryDigest({
+  chainId = XLAYER_MAINNET.chainId,
+  sbtAddress,
+  tokenId,
+  mlDsaKeyHash,
+  recoveryHash,
+  nonce,
+}) {
+  return solidityPackedKeccak256(
+    ["string", "uint256", "address", "uint256", "bytes32", "bytes32", "uint64"],
+    ["SIGILPASS_SET_RECOVERY_V1", chainId, sbtAddress, tokenId, mlDsaKeyHash, recoveryHash, nonce]
+  );
+}
+
+/** `mlDsaKeyHash` is the key being replaced. */
+export function computeRotateKeyDigest({
+  chainId = XLAYER_MAINNET.chainId,
+  sbtAddress,
+  tokenId,
+  mlDsaKeyHash,
+  newKeyHash,
+  nextRecoveryHash,
+  nonce,
+}) {
+  return solidityPackedKeccak256(
+    ["string", "uint256", "address", "uint256", "bytes32", "bytes32", "bytes32", "uint64"],
+    ["SIGILPASS_ROTATE_KEY_V1", chainId, sbtAddress, tokenId, mlDsaKeyHash, newKeyHash, nextRecoveryHash, nonce]
   );
 }

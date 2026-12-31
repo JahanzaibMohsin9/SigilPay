@@ -1,0 +1,45 @@
+# SigilPay Architecture & Security Model
+
+## 1. Dual-PQ Orthogonal Cryptographic Architecture
+
+SigilPay removes single-algorithm post-quantum risk by separating operational authority from cold emergency governance across **both** native NIST Post-Quantum precompiles deployed on X Layer Mainnet (Chain ID `196`):
+
+| Layer | Algorithm | Standard | X Layer Precompile | Input Layout | Role in SigilPay |
+| --- | --- | --- | --- | --- | --- |
+| **Tier 1 (Operational)** | `ML-DSA-65` | NIST FIPS 204 (Module-Lattice) | `0x786C617965720000000000000000000000000100` | `pk(1952) \|\| sig(3309) \|\| msg(32)` | Voucher claims, offline QR merchant bills, bounded spending passes, SigilPass SBT minting, 2-of-3 operational guardians |
+| **Tier 2 (Cold Circuit-Breaker)** | `SLH-DSA-SHA2-128s` | NIST FIPS 205 (Stateless Hash) | `0x786C617965720000000000000000000000000101` | `pk(32) \|\| msg(32) \|\| sig(7856)` | 2-of-3 emergency campaign freeze/unfreeze and ML-DSA guardian key rotation (pure SHA-256 assumptions, zero lattice dependency) |
+
+### Compact Storage Design
+Rather than storing 1,952-byte ML-DSA-65 public keys in EVM storage slots, `SigilVault` and `SigilPassSBT` persist 32-byte `keccak256(publicKey)` fingerprints. Full public keys are supplied in calldata only at signature verification time and immediately checked against their stored fingerprint before calling X Layer's precompiles.
+
+## 2. Accounting Invariant
+
+At every block, every campaign `c` satisfies:
+
+```text
+c.totalFunded == c.unclaimedBalance
+               + c.totalHeldInVouchers
+               + c.totalPaidToMerchants
+               + c.totalFeesCollected
+               + c.totalRefunded
+```
+
+- **Commercial Settlement Fee:** Fixed at deployment (`50 bps = 0.50%`, hard-capped at `500 bps`). Every merchant settlement pays `99.50%` net directly to the approved merchant and `0.50%` to `feeTreasury`.
+- **Dust-Free Multi-Sponsor Refunds:** After `expiresAt`, `refundExpired(campaignId)` distributes `unclaimedBalance` proportionally across every co-sponsor, assigning any integer-division remainder to the final sponsor so **0 wei** is ever stranded.
+
+## 3. Privacy & Offline Resilience
+
+- **Zero PII Onchain:** Private campaign rosters (names, emails, handles, IDs) are audited for duplicates locally inside the browser and committed onchain only as a single 32-byte sorted-pair Keccak256 Merkle root.
+- **Offline QR Checkout:** A customer's phone signs a domain-separated `SIGIL_REDEEM_V1` bill digest with ML-DSA-65 offline. The merchant till verifies the signature locally via `@noble/post-quantum` and queues bills for 1-click `batchRedeemVouchers()` settlement once connectivity returns.
+- **Bounded Spending Passes:** Voucher holders delegate capped sub-keys (`merchantLimit`, `maxAmount`, `maxUses`, `expiresAt`) revocable in one ML-DSA-65 signature.
+
+## 4. Threat Model & Prototype Boundaries
+
+| Threat | Mitigation |
+| --- | --- |
+| Quantum key harvesting on exposed voucher / treasury pubkeys | All voucher claims, redemptions, passes, and guardian quorums are verified by X Layer's native ML-DSA-65 and SLH-DSA precompiles |
+| Hypothetical lattice cryptanalysis breakthrough | 2-of-3 SLH-DSA-SHA2-128s cold guardians can freeze any campaign and rotate ML-DSA keys using pure hash-based cryptography |
+| Double-claim or replay across chains/contracts | Domain-separated digests bind `block.chainid`, `address(this)`, `campaignId`, `round`, `nonce`, and `billId` |
+| Unauthorized merchant redemption (voucher misuse) | Enforceable per-campaign merchant allowlist (`MerchantNotApproved()`) |
+| Offline double-spend before settlement | Offline signatures cannot prove global state until settled; shops carry bounded exposure capped by last-synced balance until batch settlement |
+| Smart contract audit status | Built for X Layer Post-Quantum Season; independent third-party audit is required prior to institutional TVL |

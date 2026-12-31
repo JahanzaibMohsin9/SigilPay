@@ -1,0 +1,50 @@
+name: SigilPay CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  contracts:
+    name: Foundry Contracts & Fuzz Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: nightly
+      - name: Run Forge Tests
+        working-directory: contracts
+        run: forge test -vv
+
+  web:
+    name: Web SDK Tests & Production Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install Web Dependencies
+        working-directory: web
+        run: npm install --legacy-peer-deps
+      - name: Run SDK & Crypto Unit Tests
+        working-directory: web
+        run: npm test
+      - name: Build Production Bundle
+        working-directory: web
+        run: npm run build
+
+  precompile-probe:
+    name: X Layer Mainnet PQ Precompile Probe
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install Root Dependencies
+        run: npm ci
+      - name: Probe Live X Layer Mainnet PQ Precompiles
+        run: npm run probe:pq

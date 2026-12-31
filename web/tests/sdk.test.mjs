@@ -20,6 +20,9 @@ import {
   computeCommercialFeeSplit,
   computeProRataRefunds,
 } from "../src/lib/merkle.js";
+import { exportIdentityBackup, importIdentityBackup } from "../src/lib/pq.js";
+import { buildSigilPassSvg, parseClaimUrlParams } from "../src/lib/sbtSvg.js";
+import { computeRedeemDigest } from "../src/lib/contracts.js";
 
 test("XKO <-> EVM address conversion matches X Layer SDK spec", () => {
   const evm = "0x70586BeEB7b7Aa2e7966DF9c8493C6CbFd75C625";
@@ -102,4 +105,48 @@ test("Commercial 0.50% fee split and dust-free pro-rata sponsor refunds add up t
   ]);
   const sum = refunds.reduce((acc, r) => acc + r.refund, 0n);
   assert.equal(sum, 1_833_333_333_333_333_333n);
+});
+
+test("ML-DSA-65 backup export/import preserves exact key fingerprint", () => {
+  const original = generateMLDSA65();
+  const json = exportIdentityBackup(original);
+  const restored = importIdentityBackup(json);
+  assert.equal(restored.fingerprint, original.fingerprint);
+  assert.equal(restored.publicKey.length, PQ_CONSTANTS.ML_DSA_65_PK_LEN);
+});
+
+test("Offline merchant bill tamper (lowering bill amount) is caught locally by ML-DSA-65", () => {
+  const kp = generateMLDSA65();
+  const common = {
+    vaultAddress: "0x0000000000000000000000000000000000005161",
+    voucherId: keccak256(toUtf8Bytes("VOUCHER_1")),
+    merchant: "0x70586BeEB7b7Aa2e7966DF9c8493C6CbFd75C625",
+    billId: keccak256(toUtf8Bytes("BILL_42")),
+    nonce: 0n,
+    deadline: 1999999999n,
+  };
+  const validDigest = computeRedeemDigest({ ...common, amount: 12_500_000n });
+  const { signature } = signMLDSA65(validDigest, kp.secretKey);
+  assert.equal(verifyMLDSA65Local(kp.publicKey, signature, validDigest), true);
+
+  const tamperedDigest = computeRedeemDigest({ ...common, amount: 1_000_000n });
+  assert.equal(verifyMLDSA65Local(kp.publicKey, signature, tamperedDigest), false);
+});
+
+test("SigilPass onchain SVG mirror and URL claim link parser work cleanly", () => {
+  const svg = buildSigilPassSvg({
+    tokenId: 7,
+    tierLabel: "PQ CITIZEN",
+    mlDsaKeyHash: "0x" + "ab".repeat(32),
+    address: "0x70586BeEB7b7Aa2e7966DF9c8493C6CbFd75C625",
+    verifiedTxCount: 4,
+  });
+  assert.ok(svg.includes("SIGILPASS // X LAYER PQ"));
+  assert.ok(svg.includes("ERC-5192 #7"));
+  assert.ok(svg.includes("VERIFIED PQ TXS: 4"));
+
+  const parsed = parseClaimUrlParams("?tab=claim&campaign=3&code=XLAYERPQ");
+  assert.equal(parsed.tab, "claim");
+  assert.equal(parsed.campaign, "3");
+  assert.equal(parsed.code, "XLAYERPQ");
 });

@@ -4,13 +4,19 @@
   "description": "Quantum-proof programmable vouchers, private community drops, ERC-5192 SigilPass SBTs, and offline QR merchant settlement on X Layer Mainnet.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#080b0e",
-  "theme_color": "#b6ff3b",
+  "background_color": "#f1f6f2",
+  "theme_color": "#ffffff",
   "icons": [
     {
       "src": "/logo.png",
       "sizes": "256x256",
       "type": "image/png"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
     }
   ]
 }

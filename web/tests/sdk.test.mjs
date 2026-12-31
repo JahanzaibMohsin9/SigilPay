@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { keccak256, toUtf8Bytes, getBytes } from "ethers";
+import { concat, getBytes, keccak256, solidityPackedKeccak256, toUtf8Bytes } from "ethers";
 import { toXkoAddress, toEvmAddress } from "../src/lib/xlayer.js";
 import {
   generateMLDSA65,
@@ -136,17 +136,36 @@ test("Offline merchant bill tamper (lowering bill amount) is caught locally by M
 test("SigilPass onchain SVG mirror and URL claim link parser work cleanly", () => {
   const svg = buildSigilPassSvg({
     tokenId: 7,
-    tierLabel: "PQ CITIZEN",
+    tierLabel: "Citizen",
     mlDsaKeyHash: "0x" + "ab".repeat(32),
     address: "0x70586BeEB7b7Aa2e7966DF9c8493C6CbFd75C625",
     verifiedTxCount: 4,
   });
-  assert.ok(svg.includes("SIGILPASS // X LAYER PQ"));
-  assert.ok(svg.includes("ERC-5192 #7"));
-  assert.ok(svg.includes("VERIFIED PQ TXS: 4"));
+  assert.ok(svg.includes(">SigilPass<"));
+  assert.ok(svg.includes("Soulbound No. 7<"));
+  assert.ok(svg.includes("Verified transactions: 4<"));
 
   const parsed = parseClaimUrlParams("?tab=claim&campaign=3&code=XLAYERPQ");
   assert.equal(parsed.tab, "claim");
   assert.equal(parsed.campaign, "3");
   assert.equal(parsed.code, "XLAYERPQ");
+});
+
+// Same 64 cards and same hash as contracts/test/SigilPassCard.t.sol.
+const CARDS_HASH = "0xb2a47a2221dd1c5be87823e618c4fee1d3f5bf7a095eff5f55e7c177b28b519b";
+
+test("SigilPass preview matches the card the contract draws, character for character", () => {
+  let rolling = "0x" + "00".repeat(32);
+  for (let i = 0; i < 64; i++) {
+    const mlDsaKeyHash = solidityPackedKeccak256(["string", "uint256"], ["SIGILPASS_CARD", i]);
+    const svg = buildSigilPassSvg({
+      tokenId: i * i + 1,
+      tierLabel: ["Citizen", "Verified merchant", "Guardian"][i % 3],
+      mlDsaKeyHash,
+      address: "0x" + mlDsaKeyHash.slice(-40),
+      verifiedTxCount: i * 37,
+    });
+    rolling = keccak256(concat([rolling, keccak256(toUtf8Bytes(svg))]));
+  }
+  assert.equal(rolling, CARDS_HASH);
 });

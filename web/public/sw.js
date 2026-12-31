@@ -1,5 +1,5 @@
-const CACHE_NAME = "sigilpay-pwa-v1";
-const STATIC_ASSETS = ["/", "/index.html", "/logo.png", "/manifest.webmanifest"];
+const CACHE_NAME = "sigilpay-pwa-v2";
+const STATIC_ASSETS = ["/", "/index.html", "/logo.svg", "/favicon.svg", "/logo.png", "/manifest.webmanifest"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(

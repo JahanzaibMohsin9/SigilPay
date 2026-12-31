@@ -1,35 +1,57 @@
+import { sigilRings, turnOf } from "./sigil.js";
+
+const SANS = "Archivo,'Helvetica Neue',Helvetica,Arial,sans-serif";
+const MONO = "'IBM Plex Mono',Consolas,Menlo,monospace";
+
+/** The key's rosette: each ring is one curve, then the same curve reused at even turns. */
+function rosette(hash) {
+  return sigilRings(hash)
+    .map(({ d, copies }, i) => {
+      const id = "abc"[i];
+      let out = `<path id="${id}" d="${d}"/>`;
+      for (let j = 1; j < copies; j++) out += `<use href="#${id}" transform="rotate(${turnOf(j, copies)})"/>`;
+      return out;
+    })
+    .join("");
+}
+
 /**
- * Renders the exact onchain ERC-5192 SigilPass SVG specification (mirroring SigilPassSBT.sol)
- * so users and judges can preview and download their soulbound badge directly.
+ * Draws the same SigilPass card as `_cardSvg` in SigilPassSBT.sol, character for character,
+ * so the preview is exactly what the contract returns. The tests on both sides compare the
+ * finished card against one shared hash.
  */
 export function buildSigilPassSvg({
   tokenId = 1,
-  tierLabel = "PQ CITIZEN",
+  tierLabel = "Citizen",
   mlDsaKeyHash = "0x0000000000000000000000000000000000000000000000000000000000000000",
   address = "0x0000000000000000000000000000000000000000",
   verifiedTxCount = 1,
 }) {
-  const keyShort = `${mlDsaKeyHash.slice(0, 10)}...${mlDsaKeyHash.slice(-6)}`;
-  const addrShort = `${address.slice(0, 8)}...${address.slice(-4)}`;
+  const key = mlDsaKeyHash.toLowerCase();
+  const owner = address.toLowerCase();
+  const keyShort = `${key.slice(0, 10)}...${key.slice(-6)}`;
+  const addrShort = `${owner.slice(0, 8)}...${owner.slice(-4)}`;
+  const guardian = tierLabel === "Guardian";
+  const ink = guardian ? "#3a3fb5" : "#0b6b4a";
+  const field = guardian ? "#d9dbf3" : "#cbe5d4";
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 260">
-  <defs>
-    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#B6FF3B"/>
-      <stop offset="100%" stop-color="#00E5A0"/>
-    </linearGradient>
-  </defs>
-  <rect width="420" height="260" rx="18" fill="#0A0D10" stroke="url(#g)" stroke-width="2"/>
-  <text x="26" y="42" fill="#B6FF3B" font-family="monospace" font-size="18" font-weight="700">SIGILPASS // X LAYER PQ</text>
-  <rect x="26" y="56" width="168" height="22" rx="6" fill="#131B20" stroke="#00E5A0" stroke-width="1"/>
-  <text x="36" y="71" fill="#00E5A0" font-family="monospace" font-size="11">${tierLabel}</text>
-  <text x="26" y="122" fill="#7D8C96" font-family="monospace" font-size="10">ML-DSA-65 KEY FINGERPRINT</text>
-  <text x="26" y="140" fill="#F2F7F5" font-family="monospace" font-size="13">${keyShort}</text>
-  <text x="26" y="176" fill="#7D8C96" font-family="monospace" font-size="10">BOUND X LAYER ADDRESS</text>
-  <text x="26" y="194" fill="#F2F7F5" font-family="monospace" font-size="13">${addrShort}</text>
-  <text x="26" y="232" fill="#B6FF3B" font-family="monospace" font-size="11">VERIFIED PQ TXS: ${verifiedTxCount}</text>
-  <text x="282" y="232" fill="#7D8C96" font-family="monospace" font-size="11">ERC-5192 #${tokenId}</text>
-</svg>`;
+  return [
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 260" font-family="${SANS}" fill="#11211a">`,
+    `<clipPath id="k"><rect width="420" height="260" rx="14"/></clipPath><g clip-path="url(#k)">`,
+    `<path fill="#fff" d="M0 0h420v260H0z"/><path fill="${field}" d="M318 0h102v260H318z"/>`,
+    `<path fill="${ink}" d="M0 224h420v36H0z"/></g>`,
+    `<rect x=".5" y=".5" width="419" height="259" rx="13.5" fill="none" stroke="#11211a" stroke-opacity=".16"/>`,
+    `<g transform="translate(24 22) scale(.5)"><path fill="#0b6b4a" d="M19.2 1H44.8L63 19.2V34.8L35 6.8 18.8 23 36.8 41 29 48.8 1 20.8V19.2Z"/>`,
+    `<path fill="#3a3fb5" d="M44.8 63H19.2L1 44.8V29.2L29 57.2 45.2 41 27.2 23 35 15.2 63 43.2V44.8Z"/></g>`,
+    `<text x="65" y="44" font-size="18" font-weight="700">SigilPass</text>`,
+    `<text x="24" y="104" font-size="22" font-weight="700" fill="${ink}">${tierLabel}</text>`,
+    `<g font-size="10.5" fill="#4a5f55"><text x="24" y="140">ML-DSA-65 key</text><text x="24" y="182">X Layer address</text></g>`,
+    `<g font-size="13" font-family="${MONO}"><text x="24" y="156">${keyShort}</text><text x="24" y="198">${addrShort}</text></g>`,
+    `<g font-size="11" fill="#fff"><text x="24" y="246">Verified transactions: ${verifiedTxCount}</text>`,
+    `<text x="396" y="246" text-anchor="end">Soulbound No. ${tokenId}</text></g>`,
+    `<g transform="translate(318 112) scale(.092)" fill="none" stroke="${ink}" stroke-width="7">${rosette(key)}</g>`,
+    `</svg>`,
+  ].join("");
 }
 
 export function parseClaimUrlParams(searchString) {

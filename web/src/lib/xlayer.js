@@ -124,7 +124,7 @@ export async function connectWallet() {
   const provider =
     typeof window !== "undefined" ? window.okxwallet || window.ethereum : null;
   if (!provider) {
-    throw new Error("No EVM wallet detected. Install OKX Wallet or use SigilPay's instant browser PQ mode.");
+    throw new Error("No wallet found. Install OKX Wallet, or keep using the key in your browser.");
   }
   const walletName = window.okxwallet ? "OKX Wallet" : "Browser Wallet";
   const accounts = await provider.request({ method: "eth_requestAccounts" });

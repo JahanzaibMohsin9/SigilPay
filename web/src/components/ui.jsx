@@ -1,15 +1,19 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Check, CheckCircle2, Copy, Info, LoaderCircle, XCircle } from "lucide-react";
+import { t } from "../lib/i18n.js";
+import { explain } from "../lib/live.js";
 import { sigilBands } from "../lib/sigil.js";
+import { txExplorerLink } from "../lib/xlayer.js";
 
 /** Lets React paint a busy state before synchronous signing work starts. */
 export const nextPaint = () => new Promise((resolve) => setTimeout(resolve, 40));
 export const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-export function friendlyError(err, fallback = "Something went wrong. Try again.") {
-  const text = err?.shortMessage || err?.message || fallback;
+export function friendlyError(error) {
+  const err = explain(error);
+  const text = err?.shortMessage || err?.message || t("Something went wrong. Try again.");
   if (/failed to fetch|networkerror|load failed/i.test(text)) {
-    return "Couldn't reach X Layer. Check your connection and try again.";
+    return t("Couldn't reach X Layer. Check your connection and try again.");
   }
   return text;
 }
@@ -63,7 +67,7 @@ export function Button({ busy, icon: Icon, children, variant = "", small, classN
   );
 }
 
-export function CopyButton({ text, label = "Copy", what = "Copied" }) {
+export function CopyButton({ text, label = t("Copy") }) {
   const toast = useToast();
   const [done, setDone] = useState(false);
   async function copy() {
@@ -72,12 +76,12 @@ export function CopyButton({ text, label = "Copy", what = "Copied" }) {
       setDone(true);
       setTimeout(() => setDone(false), 1600);
     } catch {
-      toast(`${what} failed. Select the text and copy it yourself.`, "bad");
+      toast(t("That didn't copy. Select the text and copy it yourself."), "bad");
     }
   }
   return (
     <Button small icon={done ? Check : Copy} onClick={copy}>
-      {done ? "Copied" : label}
+      {done ? t("Copied") : label}
     </Button>
   );
 }
@@ -106,6 +110,32 @@ export function Segmented({ label, value, onChange, options }) {
 
 export function Tag({ tone = "plain", children }) {
   return <span className={`tag tag-${tone}`}>{children}</span>;
+}
+
+/** Link to a transaction on the block explorer. */
+export function TxLink({ hash }) {
+  return (
+    <a href={txExplorerLink(hash)} target="_blank" rel="noreferrer">
+      {t("View on OKLink")} <span className="hash">{shortHash(hash)}</span>
+    </a>
+  );
+}
+
+/**
+ * How a transaction is going. `status` is null, or has any of: hash, error, done (a title).
+ * The link appears as soon as there is a hash, before the transaction is in a block.
+ */
+export function TxNotice({ status, failTitle, children }) {
+  if (!status) return null;
+  const { hash, error, done } = status;
+  if (!error && !done && !hash) return null;
+  return (
+    <Notice tone={error ? "bad" : done ? "good" : "info"} title={error ? failTitle : done || t("Sent. Waiting for X Layer")}>
+      {error && <p>{error}</p>}
+      {!error && done && children}
+      {hash && <TxLink hash={hash} />}
+    </Notice>
+  );
 }
 
 const NOTICE_ICONS = { good: CheckCircle2, bad: XCircle, info: Info };

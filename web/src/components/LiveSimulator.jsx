@@ -3,9 +3,12 @@ import { ArrowRight, Check, LoaderCircle, Play, X } from "lucide-react";
 import { keccak256, toUtf8Bytes, getBytes, formatUnits } from "ethers";
 import { generateMLDSA65, signMLDSA65 } from "../lib/pq.js";
 import { generateSLHAsync, signSLHAsync } from "../lib/slhAsync.js";
-import { verifyMLDSA65OnChain, verifySLHDSAOnChain } from "../lib/xlayer.js";
+import { DEPLOYED, addressExplorerLink, verifyMLDSA65OnChain, verifySLHDSAOnChain } from "../lib/xlayer.js";
 import { computeCommercialFeeSplit, computeProRataRefunds } from "../lib/merkle.js";
 import { wavePaths } from "../lib/sigil.js";
+import { amountText, loadCampaign } from "../lib/live.js";
+import { useLive } from "../lib/useLive.js";
+import { k, t } from "../lib/i18n.js";
 import {
   Button,
   Notice,
@@ -24,49 +27,49 @@ import {
 const ATTACKS = [
   {
     id: "forged-mldsa",
-    label: "Forge a signature",
-    attack: "Changes 1 byte of a 3,309-byte signature and sends it to X Layer.",
+    label: k("Forge a signature"),
+    attack: k("Changes 1 byte of a 3,309-byte signature and sends it to X Layer."),
     liveRpc: true,
   },
   {
     id: "double-claim",
-    label: "Claim the same voucher twice",
-    attack: "Replays a valid claim whose one-time code has already been spent.",
+    label: k("Claim the same voucher twice"),
+    attack: k("Replays a valid claim whose one-time code has already been spent."),
     error: "NullifierAlreadyUsed()",
   },
   {
     id: "unapproved-merchant",
-    label: "Spend at a shop that isn't approved",
-    attack: "Tries to redeem a store rebate at an airline.",
+    label: k("Spend at a shop that isn't approved"),
+    attack: k("Tries to redeem a store rebate at an airline."),
     error: "MerchantNotApproved()",
   },
   {
     id: "overspend-pass",
-    label: "Overspend a shared pass",
-    attack: "Tries to spend $40 on a pass capped at $15 and two uses.",
+    label: k("Overspend a shared pass"),
+    attack: k("Tries to spend $40 on a pass capped at $15 and two uses."),
     error: "PassLimitExceeded()",
   },
   {
     id: "frozen-circuit-breaker",
-    label: "Drain a frozen pool",
-    attack: "Sends a valid claim after the cold guardians have frozen the pool.",
+    label: k("Drain a frozen pool"),
+    attack: k("Sends a valid claim after the cold guardians have frozen the pool."),
     error: "CampaignFrozen()",
   },
 ];
 
 const DEMO_STEPS = [
-  { title: "Sponsors fund a 200 USDT pool", idle: "Only a 32‑byte list commitment goes onchain. No names." },
-  { title: "Someone claims 50 USDT", idle: "Their browser signs, and X Layer checks the signature." },
-  { title: "A forged claim is refused", idle: "The same claim with one byte changed." },
-  { title: "They spend $12.50 at a shop", idle: "The shop is paid 99.5% and SigilPay keeps 0.5%." },
-  { title: "A cold guardian key is checked", idle: "This is the key type that can freeze a pool." },
-  { title: "Unclaimed money goes back", idle: "Each sponsor gets an exact share, to the last unit." },
+  { title: k("Sponsors fund a 200 USDT pool"), idle: k("Only a 32‑byte list commitment goes onchain. No names.") },
+  { title: k("Someone claims 50 USDT"), idle: k("Their browser signs, and X Layer checks the signature.") },
+  { title: k("A forged claim is refused"), idle: k("The same claim with one byte changed.") },
+  { title: k("They spend $12.50 at a shop"), idle: k("The shop is paid 99.5% and SigilPay keeps 0.5%.") },
+  { title: k("A cold guardian key is checked"), idle: k("This is the key type that can freeze a pool.") },
+  { title: k("Unclaimed money goes back"), idle: k("Each sponsor gets an exact share, to the last unit.") },
 ];
 
 const GAS_BARS = [
-  { label: "Checked in Solidity", gas: 1250000, text: "about 1,250,000 gas", tone: "ink" },
-  { label: "SLH-DSA, built into X Layer", gas: 30000, text: "30,000 gas", tone: "blue" },
-  { label: "ML-DSA-65, built into X Layer", gas: 9006, text: "9,006 gas", tone: "green" },
+  { label: k("Checked in Solidity"), gas: 1250000, text: k("about 1,250,000 gas"), tone: "ink" },
+  { label: k("SLH-DSA, built into X Layer"), gas: 30000, text: k("30,000 gas"), tone: "blue" },
+  { label: k("ML-DSA-65, built into X Layer"), gas: 9006, text: k("9,006 gas"), tone: "green" },
 ];
 
 function Waves() {
@@ -98,9 +101,9 @@ function ProofCheck({ genuine, hash, tone, busy }) {
     <div className="proof-check">
       <Sigil hash={hash} size={64} tone={hash && !genuine ? "red" : tone} />
       <div>
-        <span>{genuine ? "Real signature" : "Altered copy"}</span>
+        <span>{genuine ? t("Real signature") : t("Altered copy")}</span>
         <strong className={hash ? (genuine ? "is-good" : "is-bad") : ""}>
-          {hash ? (genuine ? "Accepted" : "Refused") : busy ? "Checking…" : "Not checked"}
+          {hash ? (genuine ? t("Accepted") : t("Refused")) : busy ? t("Checking…") : t("Not checked")}
         </strong>
       </div>
     </div>
@@ -116,6 +119,7 @@ export default function LiveSimulator({ identity, onNavigate }) {
   const [attackBusy, setAttackBusy] = useState("");
   const [demo, setDemo] = useState({ running: false, done: [], error: "" });
   const demoRef = useRef(null);
+  const drop = useLive(() => loadCampaign(DEPLOYED.demoCampaignId), []).data;
 
   const proof = proofs[scheme];
   const isCold = scheme === "slh";
@@ -150,7 +154,7 @@ export default function LiveSimulator({ identity, onNavigate }) {
         result = { ok, bad, signature, forged, fingerprint: key.fingerprint };
       }
       if (!result.ok.valid || result.bad.valid) {
-        throw new Error("X Layer gave an unexpected answer. Run the check again.");
+        throw new Error(t("X Layer gave an unexpected answer. Run the check again."));
       }
       setProofs((prev) => ({
         ...prev,
@@ -180,34 +184,47 @@ export default function LiveSimulator({ identity, onNavigate }) {
 
     try {
       await pause(500);
-      finish("The pool commits to its recipient list with one 32‑byte hash.", "200.00 USDT");
+      finish(t("The pool commits to its recipient list with one 32‑byte hash."), "200.00 USDT");
 
       await nextPaint();
       const kp = generateMLDSA65();
       const digest = getBytes(keccak256(toUtf8Bytes(`SigilPay::GuidedClaim::${Date.now()}`)));
       const { signature } = signMLDSA65(digest, kp.secretKey);
       const claim = await verifyMLDSA65OnChain(kp.publicKey, signature, digest);
-      if (!claim.valid) throw new Error("X Layer refused the genuine claim. Run the demo again.");
-      finish(`X Layer accepted key ${shortHash(kp.fingerprint)} in ${claim.latencyMs} ms.`, "Accepted");
+      if (!claim.valid) throw new Error(t("X Layer refused the genuine claim. Run the demo again."));
+      finish(
+        t("X Layer accepted key {key} in {ms} ms.", { key: shortHash(kp.fingerprint), ms: claim.latencyMs }),
+        t("Accepted")
+      );
 
       await nextPaint();
       const forged = await verifyMLDSA65OnChain(kp.publicKey, flipByte(signature, 12), digest);
-      if (forged.valid) throw new Error("X Layer accepted the forged claim. Run the demo again.");
-      finish(`X Layer turned it down in ${forged.latencyMs} ms.`, "Refused", "red");
+      if (forged.valid) throw new Error(t("X Layer accepted the forged claim. Run the demo again."));
+      finish(t("X Layer turned it down in {ms} ms.", { ms: forged.latencyMs }), t("Refused"), "red");
 
       await pause(450);
       const split = computeCommercialFeeSplit(12_500_000n, 50n);
       finish(
-        `The shop receives $${formatUnits(split.merchantNet, 6)} and SigilPay keeps $${formatUnits(split.fee, 6)}.`,
-        "99.5% to shop"
+        t("The shop receives ${net} and SigilPay keeps ${fee}.", {
+          net: formatUnits(split.merchantNet, 6),
+          fee: formatUnits(split.fee, 6),
+        }),
+        t("99.5% to shop")
       );
 
       const cold = await generateSLHAsync();
       const freeze = getBytes(keccak256(toUtf8Bytes(`SigilPay::GuidedFreeze::${Date.now()}`)));
       const { signature: freezeSig } = await signSLHAsync(freeze, cold.secretKey);
       const coldCheck = await verifySLHDSAOnChain(cold.publicKey, freeze, freezeSig);
-      if (!coldCheck.valid) throw new Error("X Layer refused the cold key. Run the demo again.");
-      finish(`X Layer accepted the ${coldCheck.payloadBytes.toLocaleString()}-byte proof in ${coldCheck.latencyMs} ms.`, "Accepted", "blue");
+      if (!coldCheck.valid) throw new Error(t("X Layer refused the cold key. Run the demo again."));
+      finish(
+        t("X Layer accepted the {bytes}-byte proof in {ms} ms.", {
+          bytes: coldCheck.payloadBytes.toLocaleString("en-US"),
+          ms: coldCheck.latencyMs,
+        }),
+        t("Accepted"),
+        "blue"
+      );
 
       await pause(450);
       const refunds = computeProRataRefunds(150_000_000n, [
@@ -217,7 +234,7 @@ export default function LiveSimulator({ identity, onNavigate }) {
       ]);
       const sum = refunds.reduce((a, r) => a + r.refund, 0n);
       const parts = refunds.map((r) => `$${formatUnits(r.refund, 6)}`).join(" + ");
-      finish(`${parts} = $${formatUnits(sum, 6)}, with nothing left over.`, "Exact");
+      finish(t("{sum}, with nothing left over.", { sum: `${parts} = $${formatUnits(sum, 6)}` }), t("Exact"));
       setDemo({ running: false, done: [...done], error: "" });
     } catch (err) {
       setDemo({ running: false, done: [...done], error: friendlyError(err) });
@@ -226,7 +243,7 @@ export default function LiveSimulator({ identity, onNavigate }) {
 
   async function tryAttack(sc) {
     if (!sc.liveRpc) {
-      setAttackLog((prev) => ({ ...prev, [sc.id]: { text: `SigilVault reverts with ${sc.error}` } }));
+      setAttackLog((prev) => ({ ...prev, [sc.id]: { text: t("SigilVault reverts with {error}", { error: sc.error }) } }));
       return;
     }
     setAttackBusy(sc.id);
@@ -239,8 +256,8 @@ export default function LiveSimulator({ identity, onNavigate }) {
       setAttackLog((prev) => ({
         ...prev,
         [sc.id]: res.valid
-          ? { failed: true, text: "Unexpected: X Layer accepted it" }
-          : { text: `X Layer returned 0x00 in ${res.latencyMs} ms` },
+          ? { failed: true, text: t("Unexpected: X Layer accepted it") }
+          : { text: t("X Layer returned 0x00 in {ms} ms", { ms: res.latencyMs }) },
       }));
     } catch (err) {
       setAttackLog((prev) => ({ ...prev, [sc.id]: { failed: true, text: friendlyError(err) } }));
@@ -257,69 +274,73 @@ export default function LiveSimulator({ identity, onNavigate }) {
         <Waves />
         <div className="hero-inner">
           <div className="hero-copy">
-            <h1>Vouchers a quantum computer can&rsquo;t forge</h1>
+            <h1>{t("Vouchers a quantum computer can't forge")}</h1>
             <p>
-              Fund a pool, hand out vouchers, and choose the shops that accept them. X Layer checks every
-              signature with post-quantum cryptography built into the chain.
+              {t(
+                "Fund a pool, hand out vouchers, and choose the shops that accept them. X Layer checks every signature with post-quantum cryptography built into the chain."
+              )}
             </p>
             <div className="actions">
               <Button variant="primary" icon={Play} busy={demo.running} onClick={runGuidedDemo}>
-                {demo.running ? "Demo running" : "Run the 30-second demo"}
+                {demo.running ? t("Demo running") : t("Run the 30-second demo")}
               </Button>
               <Button onClick={() => onNavigate("claim")}>
-                Claim a voucher <ArrowRight size={17} />
+                {t("Claim a voucher")} <ArrowRight size={17} />
               </Button>
             </div>
           </div>
 
           <div className="hero-proof">
             <Segmented
-              label="Signature type"
+              label={t("Signature type")}
               value={scheme}
               onChange={(v) => {
                 setScheme(v);
                 setProofError("");
               }}
               options={[
-                { value: "ml", label: "Everyday key" },
-                { value: "slh", label: "Cold key" },
+                { value: "ml", label: t("Everyday key") },
+                { value: "slh", label: t("Cold key") },
               ]}
             />
             <Voucher
               tone={tone}
-              kind={isCold ? "Freeze order" : "Sample voucher"}
-              serial={fingerprint ? shortHash(fingerprint, 8, 4) : "No key yet"}
-              value={isCold ? "Stop" : "50.00"}
-              unit={isCold ? "all payouts" : "USDT"}
+              kind={isCold ? t("Freeze order") : t("Sample voucher")}
+              serial={fingerprint ? shortHash(fingerprint, 8, 4) : t("No key yet")}
+              value={isCold ? t("Stop") : "50.00"}
+              unit={isCold ? t("all payouts") : "USDT"}
               rows={
                 isCold
                   ? [
-                      ["Applies to", "Pool 1"],
-                      ["Signed with", "SLH-DSA-SHA2-128s"],
+                      [t("Applies to"), t("Pool 1")],
+                      [t("Signed with"), "SLH-DSA-SHA2-128s"],
                     ]
                   : [
-                      ["Spend at", "Approved shops"],
-                      ["Signed with", "ML-DSA-65"],
+                      [t("Spend at"), t("Approved shops")],
+                      [t("Signed with"), "ML-DSA-65"],
                     ]
               }
               hash={fingerprint}
-              sigilLabel={isCold ? "Pattern drawn from the cold key" : "Pattern drawn from your browser's key"}
-              stamp={proof && <Stamp tone={tone}>Verified</Stamp>}
+              sigilLabel={isCold ? t("Pattern drawn from the cold key") : t("Pattern drawn from your browser's key")}
+              stamp={proof && <Stamp tone={tone}>{t("Verified")}</Stamp>}
             />
             <div className="proof-row">
               <ProofCheck genuine hash={proof?.realHash} tone={tone} busy={proving === scheme} />
               <ProofCheck hash={proof?.forgedHash} tone={tone} busy={proving === scheme} />
               <Button variant="ink" busy={proving === scheme} disabled={!!proving} onClick={runProof}>
-                {proving === scheme ? "Checking" : proof ? "Check again" : "Check on X Layer"}
+                {proving === scheme ? t("Checking") : proof ? t("Check again") : t("Check on X Layer")}
               </Button>
             </div>
             <p className="proof-note" aria-live="polite">
               {proofError ? (
                 <span className="is-bad">{proofError}</span>
               ) : proof ? (
-                `${proof.payloadBytes.toLocaleString()} bytes checked on mainnet in ${proof.latencyMs} ms. Each pattern is drawn from the signature itself.`
+                t("{bytes} bytes checked on mainnet in {ms} ms. Each pattern is drawn from the signature itself.", {
+                  bytes: proof.payloadBytes.toLocaleString("en-US"),
+                  ms: proof.latencyMs,
+                })
               ) : (
-                "Signs in your browser, then asks X Layer Mainnet to check the real signature and a forged copy."
+                t("Signs in your browser, then asks X Layer Mainnet to check the real signature and a forged copy.")
               )}
             </p>
           </div>
@@ -327,16 +348,57 @@ export default function LiveSimulator({ identity, onNavigate }) {
       </section>
 
       <div className="page">
+        {drop && (
+          <section className="panel live-drop">
+            <div>
+              <h2>{drop.title}</h2>
+              <p>
+                {drop.vouchersLeft > 0 && !drop.frozen
+                  ? t("Live on X Layer now. Claim one with no wallet and no gas.")
+                  : t("Live on X Layer now. Every voucher has been claimed.")}
+              </p>
+            </div>
+            <dl className="totals">
+              <div>
+                <dt>{t("Each voucher")}</dt>
+                <dd>
+                  {amountText(drop.voucherAmount, drop.decimals)} {drop.symbol}
+                </dd>
+              </div>
+              <div>
+                <dt>{t("Vouchers left")}</dt>
+                <dd>{drop.vouchersLeft}</dd>
+              </div>
+              <div>
+                <dt>{t("Claimed")}</dt>
+                <dd>{drop.claimCount}</dd>
+              </div>
+              <div>
+                <dt>{t("Payments")}</dt>
+                <dd>{drop.redemptionCount}</dd>
+              </div>
+            </dl>
+            <div className="actions">
+              <Button variant="primary" onClick={() => onNavigate("claim")}>
+                {t("Claim a voucher")}
+              </Button>
+              <a className="btn" href={addressExplorerLink(DEPLOYED.vaultAddress)} target="_blank" rel="noreferrer">
+                {t("View the vault on OKLink")}
+              </a>
+            </div>
+          </section>
+        )}
+
         <section ref={demoRef} className="section demo">
           <SectionHead
-            title="One pool, start to finish"
+            title={t("One pool, start to finish")}
             action={
               <Button small icon={Play} busy={demo.running} onClick={runGuidedDemo}>
-                {demo.running ? "Running" : demo.done.length ? "Run again" : "Run demo"}
+                {demo.running ? t("Running") : demo.done.length ? t("Run again") : t("Run demo")}
               </Button>
             }
           >
-            Steps 2, 3 and 5 call X Layer Mainnet. The rest is worked out in your browser.
+            {t("Steps 2, 3 and 5 call X Layer Mainnet. The rest is worked out in your browser.")}
           </SectionHead>
           <ol className="steps">
             {DEMO_STEPS.map((step, i) => {
@@ -348,19 +410,19 @@ export default function LiveSimulator({ identity, onNavigate }) {
                   <span className={`step-mark ${failed ? "mark-bad" : result ? (result.tone === "blue" ? "mark-blue" : "mark-green") : ""}`}>
                     {result ? <Check size={16} /> : failed ? <X size={16} /> : active ? <LoaderCircle className="spin" size={16} /> : i + 1}
                   </span>
-                  <h3>{step.title}</h3>
-                  <p>{result ? result.detail : step.idle}</p>
+                  <h3>{t(step.title)}</h3>
+                  <p>{result ? result.detail : t(step.idle)}</p>
                   {result && <Tag tone={result.tone}>{result.badge}</Tag>}
                 </li>
               );
             })}
           </ol>
-          {demo.error && <Notice tone="bad" title="The demo stopped">{demo.error}</Notice>}
+          {demo.error && <Notice tone="bad" title={t("The demo stopped")}>{demo.error}</Notice>}
         </section>
 
         <section className="section">
-          <SectionHead title="Try to cheat it">
-            The first attack goes to X Layer Mainnet. The other four show the rule in the vault contract that stops them.
+          <SectionHead title={t("Try to cheat it")}>
+            {t("The first attack goes to X Layer Mainnet. The other four show the rule in the vault contract that stops them.")}
           </SectionHead>
           <ul className="attacks">
             {ATTACKS.map((sc) => {
@@ -368,19 +430,19 @@ export default function LiveSimulator({ identity, onNavigate }) {
               return (
                 <li key={sc.id}>
                   <div className="attack-copy">
-                    <h3>{sc.label}</h3>
-                    <p>{sc.attack}</p>
+                    <h3>{t(sc.label)}</h3>
+                    <p>{t(sc.attack)}</p>
                   </div>
                   <div className="attack-result" aria-live="polite">
                     {log && (
                       <>
-                        <Tag tone={log.failed ? "amber" : "red"}>{log.failed ? "No result" : "Refused"}</Tag>
+                        <Tag tone={log.failed ? "amber" : "red"}>{log.failed ? t("No result") : t("Refused")}</Tag>
                         <span>{log.text}</span>
                       </>
                     )}
                   </div>
                   <Button small busy={attackBusy === sc.id} onClick={() => tryAttack(sc)}>
-                    {sc.liveRpc ? "Try it live" : "Show the rule"}
+                    {sc.liveRpc ? t("Try it live") : t("Show the rule")}
                   </Button>
                 </li>
               );
@@ -389,15 +451,16 @@ export default function LiveSimulator({ identity, onNavigate }) {
         </section>
 
         <section className="section gas">
-          <SectionHead title="Cheap enough for a coffee">
-            Checking a post-quantum signature inside a contract costs too much for small payments. X Layer has
-            the check built in, about 138 times cheaper.
+          <SectionHead title={t("Cheap enough for a coffee")}>
+            {t(
+              "Checking a post-quantum signature inside a contract costs too much for small payments. X Layer has the check built in, about 138 times cheaper."
+            )}
           </SectionHead>
           <div className="bars">
             {GAS_BARS.map((b) => (
               <div key={b.label} className="bar">
-                <span>{b.label}</span>
-                <strong>{b.text}</strong>
+                <span>{t(b.label)}</span>
+                <strong>{t(b.text)}</strong>
                 <i className={`fill-${b.tone}`} style={{ width: `max(4px, ${(b.gas / 1250000) * 100}%)` }} />
               </div>
             ))}
@@ -406,24 +469,24 @@ export default function LiveSimulator({ identity, onNavigate }) {
 
         <section className="section reasons">
           <div>
-            <h2>Shops keep 99.5%</h2>
-            <p>Every sale pays the shop straight away in OKB, USDT, USDG or a project token. SigilPay keeps 0.5%.</p>
+            <h2>{t("Shops keep 99.5%")}</h2>
+            <p>{t("Every sale pays the shop straight away in OKB, USDT, USDG or a project token. SigilPay keeps 0.5%.")}</p>
             <button type="button" className="link" onClick={() => onNavigate("till")}>
-              Open the till <ArrowRight size={16} />
+              {t("Open the till")} <ArrowRight size={16} />
             </button>
           </div>
           <div>
-            <h2>One link starts a drop</h2>
-            <p>Post a claim link in Telegram or on X. A first claim also mints a SigilPass, an ID that can&rsquo;t be sold or moved.</p>
+            <h2>{t("One link starts a drop")}</h2>
+            <p>{t("Post a claim link in Telegram or on X. A first claim also mints a SigilPass, an ID that can't be sold.")}</p>
             <button type="button" className="link" onClick={() => onNavigate("studio")}>
-              Open the studio <ArrowRight size={16} />
+              {t("Open the studio")} <ArrowRight size={16} />
             </button>
           </div>
           <div>
-            <h2>A second lock on the pool</h2>
-            <p>If the everyday keys were ever broken, two of three cold keys based on different maths can freeze the pool.</p>
+            <h2>{t("A second lock on the pool")}</h2>
+            <p>{t("If the everyday keys were ever broken, two of three cold keys based on different maths can freeze the pool.")}</p>
             <button type="button" className="link" onClick={() => onNavigate("guardians")}>
-              Meet the guardians <ArrowRight size={16} />
+              {t("Meet the guardians")} <ArrowRight size={16} />
             </button>
           </div>
         </section>

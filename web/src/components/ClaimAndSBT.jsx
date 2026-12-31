@@ -1,23 +1,17 @@
 import React, { useRef, useState } from "react";
-import { Ban, Download, KeyRound, RefreshCw, ShieldCheck, Ticket, Upload } from "lucide-react";
-import { BrowserProvider, Contract, keccak256, toUtf8Bytes, getBytes, Wallet, isAddress } from "ethers";
-import {
-  signMLDSA65,
-  generateMLDSA65,
-  exportIdentityBackup,
-  importIdentityBackup,
-  rotateBrowserIdentity,
-} from "../lib/pq.js";
-import { DEPLOYED, verifyMLDSA65OnChain, toXkoAddress, shortAddr, txExplorerLink } from "../lib/xlayer.js";
-import {
-  SIGIL_SBT_ABI,
-  SIGIL_VAULT_ABI,
-  computeSbtMintDigest,
-  computeClaimDigest,
-  computeOpenDropNullifier,
-  computeVoucherId,
-} from "../lib/contracts.js";
+import { Download, RefreshCw, ShieldCheck, Ticket, Upload } from "lucide-react";
+import { getBytes } from "ethers";
+import { signMLDSA65, exportIdentityBackup, importIdentityBackup, rotateBrowserIdentity } from "../lib/pq.js";
+import { DEPLOYED, verifyMLDSA65OnChain, toXkoAddress } from "../lib/xlayer.js";
+import { computeSbtMintDigest, computeClaimDigest, computeOpenDropNullifier, computeVoucherId } from "../lib/contracts.js";
+import { computeNullifier } from "../lib/merkle.js";
 import { buildSigilPassSvg, parseClaimUrlParams } from "../lib/sbtSvg.js";
+import { LIVE, amountText, browserAddress, loadCampaign, loadPass, loadVoucher, read, send } from "../lib/live.js";
+import { useLive } from "../lib/useLive.js";
+import { download } from "../lib/download.js";
+import { getLang, t } from "../lib/i18n.js";
+import PassCare from "./PassCare.jsx";
+import SpendingPasses from "./SpendingPasses.jsx";
 import {
   Button,
   CopyButton,
@@ -25,10 +19,9 @@ import {
   Hash,
   Notice,
   PageHead,
-  SectionHead,
   Sigil,
   Stamp,
-  Tag,
+  TxNotice,
   Voucher,
   friendlyError,
   nextPaint,
@@ -36,51 +29,63 @@ import {
   useToast,
 } from "./ui.jsx";
 
-const ANY_MERCHANT = "0x0000000000000000000000000000000000000000";
+const DEMO_VAULT = "0x0000000000000000000000000000000000005161";
+const DEMO_SBT = "0x0000000000000000000000000000000000005B71";
 
-function download(contents, type, filename) {
-  const url = URL.createObjectURL(new Blob([contents], { type }));
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
-}
+export const dateText = (unix) =>
+  new Date(unix * 1000).toLocaleDateString(getLang() === "zh" ? "zh-CN" : "en-GB", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
 
 export default function ClaimAndSBT({ identity, setIdentity, wallet, onConnectWallet }) {
   const toast = useToast();
-  const [urlInit] = useState(() => parseClaimUrlParams(window.location.search));
+  const [urlInit] = useState(() => parseClaimUrlParams(window.location.search, window.location.hash));
   const [campaignId, setCampaignId] = useState(urlInit.campaign || String(DEPLOYED.demoCampaignId || 1));
   const [accessCode, setAccessCode] = useState(urlInit.code || "XLAYERPQ");
   const [claimStatus, setClaimStatus] = useState(null);
   const [sbtStatus, setSbtStatus] = useState(null);
-  const [verifiedTxCount, setVerifiedTxCount] = useState(1);
+  const [demoCount, setDemoCount] = useState(1);
   const [confirmRotate, setConfirmRotate] = useState(false);
   const [busy, setBusy] = useState("");
   const fileInputRef = useRef(null);
 
-  const [passes, setPasses] = useState([]);
-  const [passMerchant, setPassMerchant] = useState("");
-  const [passMaxAmount, setPassMaxAmount] = useState("15");
-  const [passMaxUses, setPassMaxUses] = useState("2");
-  const [passLog, setPassLog] = useState({});
-  const [passBusy, setPassBusy] = useState("");
+  const id = campaignId.trim();
+  const campaignOk = /^\d{1,18}$/.test(id);
+  const fingerprint = identity.fingerprint;
 
-  const [fallbackAddr] = useState(() => Wallet.createRandom().address);
-  const activeAddress = wallet?.address || fallbackAddr;
-  const xkoAddr = toXkoAddress(activeAddress);
+  const pool = useLive(async () => {
+    if (!campaignOk) return null;
+    const [campaign, voucher] = await Promise.all([loadCampaign(id), loadVoucher(id, fingerprint)]);
+    const taken =
+      !campaign.isPrivate &&
+      (await read.vault.nullifierUsed(id, computeOpenDropNullifier(id, campaign.round, fingerprint)));
+    return { campaign, voucher, taken };
+  }, [id, fingerprint]);
+  const mine = useLive(async () => {
+    const pass = await loadPass(fingerprint);
+    return pass ? { pass } : { pass: null, nextId: (await read.sbt.totalSupply()) + 1n };
+  }, [fingerprint]);
 
-  const campaignOk = /^\d+$/.test(campaignId.trim());
-  const merchantOk = !passMerchant.trim() || isAddress(passMerchant.trim());
-  const passOk = merchantOk && Number(passMaxAmount) > 0 && Number.isInteger(Number(passMaxUses)) && Number(passMaxUses) > 0;
+  const campaign = pool.data?.campaign;
+  const voucher = pool.data?.voucher;
+  const pass = mine.data?.pass;
+  const activeAddress = wallet?.address || browserAddress(fingerprint);
+  const xkoAddr = toXkoAddress(pass?.owner || activeAddress);
 
   const svgMarkup = buildSigilPassSvg({
-    tokenId: 1,
-    tierLabel: "Citizen",
-    mlDsaKeyHash: identity.fingerprint,
-    address: activeAddress,
-    verifiedTxCount,
+    tokenId: String(pass?.tokenId ?? mine.data?.nextId ?? 1),
+    tierLabel: pass?.tier || "Citizen",
+    mlDsaKeyHash: fingerprint,
+    address: pass?.owner || activeAddress,
+    verifiedTxCount: LIVE ? (pass?.txCount ?? 0) : demoCount,
   });
+
+  function reload() {
+    pool.reload();
+    mine.reload();
+  }
 
   function resetProofs() {
     setClaimStatus(null);
@@ -88,12 +93,8 @@ export default function ClaimAndSBT({ identity, setIdentity, wallet, onConnectWa
   }
 
   function handleBackup() {
-    download(
-      exportIdentityBackup(identity),
-      "application/json",
-      `sigilpay-mldsa65-${identity.fingerprint.slice(2, 10)}.json`
-    );
-    toast("Key saved. The file isn't encrypted, so keep it somewhere private.");
+    download(exportIdentityBackup(identity), "application/json", `sigilpay-mldsa65-${fingerprint.slice(2, 10)}.json`);
+    toast(t("Key saved. The file isn't encrypted, so keep it somewhere private."));
   }
 
   function handleImportFile(e) {
@@ -105,9 +106,9 @@ export default function ClaimAndSBT({ identity, setIdentity, wallet, onConnectWa
         const restored = importIdentityBackup(String(reader.result));
         setIdentity(restored);
         resetProofs();
-        toast(`Key ${shortHash(restored.fingerprint)} restored.`);
-      } catch (err) {
-        toast(`That file couldn't be used. ${err.message}`, "bad");
+        toast(t("Key {key} restored.", { key: shortHash(restored.fingerprint) }));
+      } catch {
+        toast(t("That file couldn't be used. Choose a SigilPay key file."), "bad");
       }
     };
     reader.readAsText(file);
@@ -118,35 +119,45 @@ export default function ClaimAndSBT({ identity, setIdentity, wallet, onConnectWa
     setIdentity(rotateBrowserIdentity());
     resetProofs();
     setConfirmRotate(false);
-    toast("New key created. Your pattern has changed with it.");
+    toast(t("New key created. Your pattern has changed with it."));
   }
 
   async function handleMintSBT() {
     setBusy("mint");
     setSbtStatus(null);
     await nextPaint();
+    let hash = "";
     try {
-      const sbtAddr = DEPLOYED.sbtAddress || "0x0000000000000000000000000000000000005B71";
       const digest = computeSbtMintDigest({
-        sbtAddress: sbtAddr,
+        sbtAddress: DEPLOYED.sbtAddress || DEMO_SBT,
         recipient: activeAddress,
-        mlDsaKeyHash: identity.fingerprint,
+        mlDsaKeyHash: fingerprint,
       });
       const { signature, signatureHex } = signMLDSA65(digest, identity.secretKey);
-      const check = await verifyMLDSA65OnChain(identity.publicKey, signature, getBytes(digest));
-      if (!check.valid) throw new Error("X Layer refused this signature.");
-
-      let txHash = "";
-      if (wallet?.provider && DEPLOYED.sbtAddress) {
-        const signer = await new BrowserProvider(wallet.provider).getSigner();
-        const sbt = new Contract(DEPLOYED.sbtAddress, SIGIL_SBT_ABI, signer);
-        const tx = await sbt.mintWithProof(activeAddress, identity.publicKeyHex, signatureHex);
-        txHash = (await tx.wait()).hash;
+      if (LIVE) {
+        await send({
+          contract: "sbt",
+          call: "mintWithProof",
+          args: [activeAddress, identity.publicKeyHex, signatureHex],
+          wallet,
+          onHash: (h) => setSbtStatus({ hash: (hash = h) }),
+        });
+        setSbtStatus({ hash, done: t("SigilPass minted on X Layer") });
+        reload();
+      } else {
+        const check = await verifyMLDSA65OnChain(identity.publicKey, signature, getBytes(digest));
+        if (!check.valid) throw new Error(t("X Layer refused the signature."));
+        setDemoCount((c) => c + 1);
+        setSbtStatus({
+          done: t("X Layer accepted your proof"),
+          note: t(
+            "Checked on mainnet in {ms} ms. Nothing was minted, because this demo isn't connected to a deployed contract.",
+            { ms: check.latencyMs }
+          ),
+        });
       }
-      setVerifiedTxCount((c) => c + 1);
-      setSbtStatus({ txHash, latencyMs: check.latencyMs });
     } catch (err) {
-      setSbtStatus({ error: friendlyError(err) });
+      setSbtStatus({ hash, error: friendlyError(err) });
     } finally {
       setBusy("");
     }
@@ -157,129 +168,102 @@ export default function ClaimAndSBT({ identity, setIdentity, wallet, onConnectWa
     setBusy("claim");
     setClaimStatus(null);
     await nextPaint();
+    let hash = "";
     try {
-      const cid = BigInt(campaignId.trim());
-      const nullifier = computeOpenDropNullifier(cid, 1, identity.fingerprint);
-      const voucherId = computeVoucherId(cid, identity.fingerprint);
-      const vaultAddr = DEPLOYED.vaultAddress || "0x0000000000000000000000000000000000005161";
+      // Read again here, so a round that opened a moment ago is the one that gets signed.
+      const target = LIVE ? await loadCampaign(id) : { round: 1, isPrivate: false };
+      const code = accessCode.trim();
+      const nullifier = target.isPrivate
+        ? computeNullifier(id, code)
+        : computeOpenDropNullifier(id, target.round, fingerprint);
       const digest = computeClaimDigest({
-        vaultAddress: vaultAddr,
-        campaignId: cid,
-        round: 1,
+        vaultAddress: DEPLOYED.vaultAddress || DEMO_VAULT,
+        campaignId: id,
+        round: target.round,
         nullifier,
-        mlDsaKeyHash: identity.fingerprint,
+        mlDsaKeyHash: fingerprint,
         owner: activeAddress,
       });
-
       const { signature, signatureHex } = signMLDSA65(digest, identity.secretKey);
-      const check = await verifyMLDSA65OnChain(identity.publicKey, signature, getBytes(digest));
-      if (!check.valid) throw new Error("X Layer refused this signature.");
+      const result = { voucherId: computeVoucherId(id, fingerprint), nullifier, campaign: id };
 
-      let txHash = "";
-      if (wallet?.provider && DEPLOYED.vaultAddress) {
-        const signer = await new BrowserProvider(wallet.provider).getSigner();
-        const vault = new Contract(DEPLOYED.vaultAddress, SIGIL_VAULT_ABI, signer);
-        const tx = await vault.claimVoucher(
-          cid,
-          nullifier,
-          [],
-          accessCode,
-          activeAddress,
-          identity.publicKeyHex,
-          signatureHex
-        );
-        txHash = (await tx.wait()).hash;
+      if (LIVE) {
+        await send({
+          contract: "vault",
+          call: "claimVoucher",
+          args: [
+            id,
+            nullifier,
+            target.isPrivate ? urlInit.proof : [],
+            target.isPrivate ? "" : code,
+            activeAddress,
+            identity.publicKeyHex,
+            signatureHex,
+          ],
+          wallet,
+          onHash: (h) => setClaimStatus({ hash: (hash = h) }),
+        });
+        setClaimStatus({ ...result, hash, done: t("Voucher claimed on X Layer") });
+        reload();
+      } else {
+        const check = await verifyMLDSA65OnChain(identity.publicKey, signature, getBytes(digest));
+        if (!check.valid) throw new Error(t("X Layer refused the signature."));
+        setDemoCount((c) => c + 1);
+        setClaimStatus({
+          ...result,
+          done: t("X Layer accepted your signature"),
+          note: t(
+            "Checked on mainnet in {ms} ms. No transaction was sent, because this demo isn't connected to a deployed vault.",
+            { ms: check.latencyMs }
+          ),
+        });
       }
-      setVerifiedTxCount((c) => c + 1);
-      setClaimStatus({ txHash, voucherId, nullifier, campaign: cid.toString(), latencyMs: check.latencyMs });
     } catch (err) {
-      setClaimStatus({ error: friendlyError(err) });
+      setClaimStatus({ hash, error: friendlyError(err) });
     } finally {
       setBusy("");
     }
   }
 
-  function handleIssuePass(e) {
-    e.preventDefault();
-    const subKey = generateMLDSA65();
-    const merchant = passMerchant.trim() || ANY_MERCHANT;
-    const digest = keccak256(
-      toUtf8Bytes(`SIGIL_PASS::${identity.fingerprint}::${subKey.fingerprint}::${passMaxAmount}::${passMaxUses}`)
-    );
-    signMLDSA65(digest, identity.secretKey);
-    setPasses((prev) => [
-      {
-        id: subKey.fingerprint,
-        subKey,
-        merchant: merchant === ANY_MERCHANT ? "any approved shop" : shortAddr(merchant),
-        maxAmount: Number(passMaxAmount),
-        spent: 0,
-        maxUses: Number(passMaxUses),
-        uses: 0,
-        active: true,
-      },
-      ...prev,
-    ]);
-  }
+  const justClaimed = Boolean(claimStatus?.done);
+  const held = LIVE ? Boolean(voucher?.active) : justClaimed;
+  const voucherId = held ? voucher?.voucherId || claimStatus?.voucherId : "";
+  const problem = LIVE && campaignOk && pool.error ? friendlyError(pool.error) : "";
 
-  async function handlePassSpend(pass, amount) {
-    const log = (ok, msg) => setPassLog((prev) => ({ ...prev, [pass.id]: { ok, msg } }));
-    if (pass.spent + amount > pass.maxAmount) {
-      log(false, `Refused. $${pass.spent + amount} would go over the $${pass.maxAmount} limit.`);
-      return;
-    }
-    if (pass.uses + 1 > pass.maxUses) {
-      log(false, `Refused. All ${pass.maxUses} uses are spent.`);
-      return;
-    }
-    setPassBusy(pass.id);
-    await nextPaint();
-    try {
-      const digest = getBytes(keccak256(toUtf8Bytes(`PASS_SPEND::${pass.id}::${amount}::${Date.now()}`)));
-      const { signature } = signMLDSA65(digest, pass.subKey.secretKey);
-      const check = await verifyMLDSA65OnChain(pass.subKey.publicKey, signature, digest);
-      if (!check.valid) throw new Error("X Layer refused this signature.");
-      setPasses((prev) =>
-        prev.map((p) => (p.id === pass.id ? { ...p, spent: p.spent + amount, uses: p.uses + 1 } : p))
-      );
-      log(true, `$${amount} approved. X Layer checked the pass key in ${check.latencyMs} ms.`);
-    } catch (err) {
-      log(false, friendlyError(err));
-    } finally {
-      setPassBusy("");
-    }
-  }
-
-  function handleRevokePass(id) {
-    setPasses((prev) => prev.map((p) => (p.id === id ? { ...p, active: false } : p)));
-    setPassLog((prev) => ({ ...prev, [id]: null }));
-  }
-
-  const claimed = claimStatus && !claimStatus.error;
+  const rows = LIVE
+    ? [
+        [t("Held by key"), <Hash key="k" value={fingerprint} head={8} tail={4} />],
+        [t("Ends"), campaign ? dateText(campaign.expiresAt) : "…"],
+        [t("Vouchers left"), campaign ? campaign.vouchersLeft.toLocaleString("en-US") : "…"],
+      ]
+    : [
+        [t("Held by key"), <Hash key="k" value={fingerprint} head={8} tail={4} />],
+        [
+          t("One-time code"),
+          justClaimed ? <Hash key="n" value={claimStatus.nullifier} head={8} tail={4} /> : t("Made when you claim"),
+        ],
+      ];
 
   return (
     <div className="page">
-      <PageHead title="Claim a voucher">
-        Your browser holds the key and signs the claim. You don&rsquo;t need a wallet to try it.
+      <PageHead title={t("Claim a voucher")}>
+        {LIVE
+          ? t("Your browser signs the claim and SigilPay pays the gas. You don't need a wallet.")
+          : t("Your browser holds the key and signs the claim. You don't need a wallet to try it.")}
       </PageHead>
 
       <div className="split">
         <section className="panel">
-          <h2>Voucher details</h2>
+          <h2>{t("Voucher details")}</h2>
           <form onSubmit={handleClaimVoucher}>
             <div className="form-row">
-              <Field label="Campaign number" error={campaignOk ? "" : "Use a whole number, such as 1."}>
-                <input
-                  className="input"
-                  inputMode="numeric"
-                  value={campaignId}
-                  onChange={(e) => setCampaignId(e.target.value)}
-                />
+              <Field label={t("Campaign number")} error={campaignOk ? problem : t("Use a whole number, such as 1.")}>
+                <input className="input" inputMode="numeric" value={campaignId} onChange={(e) => setCampaignId(e.target.value)} />
               </Field>
-              <Field label="Access code" hint="Filled in for you by a drop link.">
+              <Field label={t("Access code")} hint={t("Filled in for you by a drop link.")}>
                 <input
                   className="input code"
-                  autoCapitalize="characters"
+                  autoCapitalize="none"
                   spellCheck="false"
                   value={accessCode}
                   onChange={(e) => setAccessCode(e.target.value)}
@@ -287,193 +271,141 @@ export default function ClaimAndSBT({ identity, setIdentity, wallet, onConnectWa
               </Field>
             </div>
             <div className="actions">
-              <Button type="submit" variant="primary" icon={Ticket} busy={busy === "claim"} disabled={!!busy || !campaignOk}>
-                {busy === "claim" ? "Checking with X Layer" : "Sign and claim"}
+              <Button
+                type="submit"
+                variant="primary"
+                icon={Ticket}
+                busy={busy === "claim"}
+                disabled={!!busy || !campaignOk || (LIVE && (!campaign || pool.data.taken))}
+              >
+                {busy === "claim" ? t("Checking with X Layer") : pool.data?.taken ? t("Already claimed") : t("Sign and claim")}
               </Button>
-              {!wallet && <Button onClick={onConnectWallet}>Connect a wallet</Button>}
+              {!wallet && <Button onClick={onConnectWallet}>{t("Connect a wallet")}</Button>}
             </div>
           </form>
 
-          {claimStatus?.error && (
-            <Notice tone="bad" title="The claim didn't go through">
-              {claimStatus.error}
-            </Notice>
-          )}
-
-          <div className={`claim-voucher ${claimed ? "" : "is-draft"}`}>
+          <div className={`claim-voucher ${held ? "" : "is-draft"}`}>
             <Voucher
-              kind="Campaign voucher"
-              serial={claimed ? shortHash(claimStatus.voucherId, 8, 4) : "Not claimed yet"}
-              value={`No. ${claimed ? claimStatus.campaign : campaignOk ? campaignId.trim() : "?"}`}
-              rows={[
-                ["Held by key", <Hash key="k" value={identity.fingerprint} head={8} tail={4} />],
-                ["One-time code", claimed ? <Hash key="n" value={claimStatus.nullifier} head={8} tail={4} /> : "Made when you claim"],
-              ]}
-              hash={claimed ? claimStatus.voucherId : ""}
-              sigilLabel="Pattern drawn from this voucher's number"
-              stamp={claimed && <Stamp>Verified</Stamp>}
+              kind={campaign?.title || t("Campaign voucher")}
+              serial={held ? shortHash(voucherId, 8, 4) : t("Not claimed yet")}
+              value={
+                campaign
+                  ? amountText(held ? voucher.balance : campaign.voucherAmount, campaign.decimals)
+                  : t("No. {number}", { number: campaignOk ? id : "?" })
+              }
+              unit={campaign?.symbol}
+              rows={rows}
+              hash={voucherId}
+              sigilLabel={t("Pattern drawn from this voucher's number")}
+              stamp={held && <Stamp>{t("Verified")}</Stamp>}
             />
           </div>
-          {claimed && (
-            <Notice tone="good" title={claimStatus.txHash ? "Voucher claimed on X Layer" : "X Layer accepted your signature"}>
-              {claimStatus.txHash ? (
-                <a href={txExplorerLink(claimStatus.txHash)} target="_blank" rel="noreferrer">
-                  View transaction {shortAddr(claimStatus.txHash)}
-                </a>
-              ) : (
-                `Checked on mainnet in ${claimStatus.latencyMs} ms. No transaction was sent, because this demo isn't connected to a deployed vault.`
-              )}
+          <TxNotice status={claimStatus} failTitle={t("The claim didn't go through")}>
+            {claimStatus?.note && <p>{claimStatus.note}</p>}
+          </TxNotice>
+          {campaign?.frozen && !claimStatus && (
+            <Notice tone="bad" title={t("This campaign is frozen")}>
+              {t("Its cold guardians have stopped claims and payments.")}
             </Notice>
           )}
         </section>
 
         <section className="panel">
-          <h2>Your SigilPass</h2>
+          <h2>{t("Your SigilPass")}</h2>
           <p className="panel-lead">
-            An ID tied to your key. It can&rsquo;t be sold or transferred, and the artwork is stored onchain.
+            {t("An ID tied to your key. It can't be sold or transferred, and the artwork is stored onchain.")}
           </p>
           <img
             className="pass-art"
             src={`data:image/svg+xml;utf8,${encodeURIComponent(svgMarkup)}`}
-            alt={`SigilPass for key ${shortHash(identity.fingerprint)}, ${verifiedTxCount} verified transactions`}
+            alt={t("SigilPass for key {key}", { key: shortHash(fingerprint) })}
           />
           <div className="actions">
-            <Button variant="primary" icon={ShieldCheck} busy={busy === "mint"} disabled={!!busy} onClick={handleMintSBT}>
-              {busy === "mint" ? "Checking with X Layer" : "Prove and mint"}
-            </Button>
+            {pass ? (
+              <Button variant="primary" icon={ShieldCheck} disabled>
+                {t("Minted, No. {number}", { number: String(pass.tokenId) })}
+              </Button>
+            ) : (
+              <Button
+                variant="primary"
+                icon={ShieldCheck}
+                busy={busy === "mint"}
+                disabled={!!busy || (LIVE && !mine.data)}
+                onClick={handleMintSBT}
+              >
+                {busy === "mint" ? t("Checking with X Layer") : t("Prove and mint")}
+              </Button>
+            )}
             <Button
               icon={Download}
-              onClick={() => download(svgMarkup, "image/svg+xml", `sigilpass-sbt-${identity.fingerprint.slice(2, 10)}.svg`)}
+              onClick={() => download(svgMarkup, "image/svg+xml", `sigilpass-sbt-${fingerprint.slice(2, 10)}.svg`)}
             >
-              Save image
+              {t("Save image")}
             </Button>
           </div>
-          {sbtStatus?.error && (
-            <Notice tone="bad" title="The pass wasn't minted">
-              {sbtStatus.error}
-            </Notice>
-          )}
-          {sbtStatus && !sbtStatus.error && (
-            <Notice tone="good" title={sbtStatus.txHash ? "SigilPass minted on X Layer" : "X Layer accepted your proof"}>
-              {sbtStatus.txHash ? (
-                <a href={txExplorerLink(sbtStatus.txHash)} target="_blank" rel="noreferrer">
-                  View transaction {shortAddr(sbtStatus.txHash)}
-                </a>
-              ) : (
-                `Checked on mainnet in ${sbtStatus.latencyMs} ms. Nothing was minted, because this demo isn't connected to a deployed contract.`
-              )}
-            </Notice>
-          )}
+          <TxNotice status={sbtStatus} failTitle={t("The pass wasn't minted")}>
+            {sbtStatus?.note && <p>{sbtStatus.note}</p>}
+          </TxNotice>
 
           <div className="key-row">
-            <Sigil hash={identity.fingerprint} size={56} label="Pattern drawn from your key" />
+            <Sigil hash={fingerprint} size={56} label={t("Pattern drawn from your key")} />
             <div>
-              <strong>Your key</strong>
-              <Hash value={identity.fingerprint} head={12} tail={6} />
+              <strong>{t("Your key")}</strong>
+              <Hash value={fingerprint} head={12} tail={6} />
             </div>
           </div>
           <div className="key-address">
             <div>
-              <span>{wallet ? "X Layer address" : "Temporary X Layer address"}</span>
+              <span>{wallet || pass ? t("X Layer address") : t("Address made from your key")}</span>
               <span className="hash hash-full">{xkoAddr}</span>
             </div>
-            <CopyButton text={xkoAddr} what="Copying the address" />
+            <CopyButton text={xkoAddr} />
           </div>
           <input ref={fileInputRef} type="file" accept="application/json" hidden onChange={handleImportFile} />
           {confirmRotate ? (
-            <div className="confirm" role="alertdialog" aria-label="Replace your key">
-              <p>Replace your key? Without a backup, you lose access to anything the current one holds.</p>
+            <div className="confirm" role="alertdialog" aria-label={t("Replace your key")}>
+              <p>{t("Replace your key? Without a backup, you lose access to anything the current one holds.")}</p>
               <div className="actions">
                 <Button small variant="danger" onClick={handleRotate}>
-                  Replace key
+                  {t("Replace key")}
                 </Button>
                 <Button small autoFocus onClick={() => setConfirmRotate(false)}>
-                  Keep current key
+                  {t("Keep current key")}
                 </Button>
               </div>
             </div>
           ) : (
             <div className="actions">
               <Button small icon={Download} onClick={handleBackup}>
-                Back up key
+                {t("Back up key")}
               </Button>
               <Button small icon={Upload} onClick={() => fileInputRef.current?.click()}>
-                Restore key
+                {t("Restore key")}
               </Button>
               <Button small icon={RefreshCw} onClick={() => setConfirmRotate(true)}>
-                New key
+                {t("New key")}
               </Button>
             </div>
           )}
         </section>
       </div>
 
-      <section className="panel">
-        <SectionHead title="Share a spending pass">
-          Give a relative, a teammate or an AI agent their own key with a spending limit. You can cancel it at any time.
-        </SectionHead>
-        <form className="pass-form" onSubmit={handleIssuePass}>
-          <Field label="Shop address" hint="Leave empty for any approved shop." error={merchantOk ? "" : "That isn't a valid address."}>
-            <input
-              className="input code"
-              placeholder="0x…"
-              spellCheck="false"
-              value={passMerchant}
-              onChange={(e) => setPassMerchant(e.target.value)}
-            />
-          </Field>
-          <Field label="Limit in USDT">
-            <input className="input" type="number" min="1" step="any" value={passMaxAmount} onChange={(e) => setPassMaxAmount(e.target.value)} />
-          </Field>
-          <Field label="Number of uses">
-            <input className="input" type="number" min="1" step="1" value={passMaxUses} onChange={(e) => setPassMaxUses(e.target.value)} />
-          </Field>
-          <Button type="submit" variant="primary" icon={KeyRound} disabled={!passOk}>
-            Create pass
-          </Button>
-        </form>
-
-        {passes.length > 0 && (
-          <ul className="passes">
-            {passes.map((p) => {
-              const log = passLog[p.id];
-              return (
-                <li key={p.id} className={p.active ? "" : "is-off"}>
-                  <Sigil hash={p.id} size={56} />
-                  <div className="pass-info">
-                    <div className="pass-title">
-                      <strong>
-                        ${p.spent} of ${p.maxAmount} spent
-                      </strong>
-                      <Tag tone={p.active ? "green" : "plain"}>{p.active ? "Active" : "Cancelled"}</Tag>
-                    </div>
-                    <div className="meter" aria-hidden="true">
-                      <i style={{ width: `${Math.min(100, (p.spent / p.maxAmount) * 100)}%` }} />
-                    </div>
-                    <p>
-                      {p.uses} of {p.maxUses} uses, at {p.merchant}
-                    </p>
-                    {log && <p className={log.ok ? "is-good" : "is-bad"} role="status">{log.msg}</p>}
-                  </div>
-                  {p.active && (
-                    <div className="actions">
-                      <Button small busy={passBusy === p.id} onClick={() => handlePassSpend(p, 5)}>
-                        Spend $5
-                      </Button>
-                      <Button small onClick={() => handlePassSpend(p, p.maxAmount + 5)}>
-                        Try ${p.maxAmount + 5}
-                      </Button>
-                      <Button small variant="danger" icon={Ban} onClick={() => handleRevokePass(p.id)}>
-                        Cancel pass
-                      </Button>
-                    </div>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </section>
+      <PassCare
+        identity={identity}
+        setIdentity={setIdentity}
+        wallet={wallet}
+        onConnectWallet={onConnectWallet}
+        pass={pass}
+        onChanged={reload}
+      />
+      <SpendingPasses
+        identity={identity}
+        wallet={wallet}
+        onConnectWallet={onConnectWallet}
+        campaign={campaign}
+        voucher={voucher}
+        onChanged={reload}
+      />
     </div>
   );
 }

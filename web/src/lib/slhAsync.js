@@ -1,4 +1,5 @@
 import { getBytes, hexlify } from "ethers";
+import { t } from "./i18n.js";
 import { generateSLHDSA128s, keyFingerprint, signSLHDSA128s } from "./pq.js";
 
 let worker = null;
@@ -15,7 +16,7 @@ function getWorker() {
     else job?.resolve(data.result);
   };
   worker.onerror = () => {
-    waiting.forEach((job) => job.reject(new Error("The signing worker stopped. Reload the page and try again.")));
+    waiting.forEach((job) => job.reject(new Error(t("Signing stopped. Reload the page and try again."))));
     waiting.clear();
     worker = null;
   };
@@ -31,9 +32,9 @@ function run(payload) {
 }
 
 /** Same result as generateSLHDSA128s, computed off the main thread. */
-export async function generateSLHAsync() {
-  if (!getWorker()) return generateSLHDSA128s();
-  const kp = await run({ op: "keygen" });
+export async function generateSLHAsync(seed = undefined) {
+  if (!getWorker()) return generateSLHDSA128s(seed);
+  const kp = await run({ op: "keygen", seed });
   return {
     scheme: "SLH-DSA-SHA2-128s",
     standard: "NIST FIPS 205",

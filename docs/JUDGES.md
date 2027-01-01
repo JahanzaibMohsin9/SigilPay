@@ -29,7 +29,7 @@ This asks the relayer to send a refund, which it doesn't cover:
 ```bash
 curl -X POST https://sigilpay-xlayer.vercel.app/api/relay \
   -H "content-type: application/json" \
-  -d '{"to":"0x6D3D077c3088200143606819Ef31456D16B0061D","data":"0x1402b17a0000000000000000000000000000000000000000000000000000000000000002"}'
+  -d '{"to":"0x40b29bD4C8A41DB8Dc33D20a696f0ff644f8eCa8","data":"0x1402b17a0000000000000000000000000000000000000000000000000000000000000002"}'
 ```
 
 ## Check it from the command line
@@ -58,8 +58,8 @@ npm run agent:test       # the payment tool for AI agents
 
 | Contract | Address | Verified source |
 | --- | --- | --- |
-| SigilVault | [`0x6D3D077c3088200143606819Ef31456D16B0061D`](https://www.oklink.com/x-layer/address/0x6D3D077c3088200143606819Ef31456D16B0061D) | [Sourcify](https://repo.sourcify.dev/196/0x6D3D077c3088200143606819Ef31456D16B0061D) |
-| SigilPassSBT | [`0xd84C4619041FDa3ec7A57699d2D9e50dAC45CB53`](https://www.oklink.com/x-layer/address/0xd84C4619041FDa3ec7A57699d2D9e50dAC45CB53) | [Sourcify](https://repo.sourcify.dev/196/0xd84C4619041FDa3ec7A57699d2D9e50dAC45CB53) |
+| SigilVault | [`0x40b29bD4C8A41DB8Dc33D20a696f0ff644f8eCa8`](https://www.oklink.com/x-layer/address/0x40b29bD4C8A41DB8Dc33D20a696f0ff644f8eCa8) | [Sourcify](https://repo.sourcify.dev/196/0x40b29bD4C8A41DB8Dc33D20a696f0ff644f8eCa8) |
+| SigilPassSBT | [`0x84E83e02D5B203930CBAec4E8985624595b7Fc3b`](https://www.oklink.com/x-layer/address/0x84E83e02D5B203930CBAec4E8985624595b7Fc3b) | [Sourcify](https://repo.sourcify.dev/196/0x84E83e02D5B203930CBAec4E8985624595b7Fc3b) |
 
 <!-- contracts:end -->
 

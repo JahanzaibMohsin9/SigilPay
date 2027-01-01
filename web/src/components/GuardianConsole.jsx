@@ -1,18 +1,41 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Check, FolderOpen, Lock, LockOpen, RefreshCw, Store } from "lucide-react";
-import { solidityPackedKeccak256, getBytes, isAddress } from "ethers";
+import { Ban, Check, FolderOpen, Lock, LockOpen, RefreshCw, Store } from "lucide-react";
+import { ZeroAddress, ZeroHash, solidityPackedKeccak256, getBytes, isHexString } from "ethers";
 import { signMLDSA65 } from "../lib/pq.js";
 import { signSLHAsync } from "../lib/slhAsync.js";
 import { createGuardianKeys, importGuardianKeys, signPair } from "../lib/guardianKeys.js";
-import { verifyMLDSA65OnChain, verifySLHDSAOnChain, DEPLOYED } from "../lib/xlayer.js";
+import { verifyMLDSA65OnChain, verifySLHDSAOnChain, readAddress, DEPLOYED } from "../lib/xlayer.js";
 import { computeGuardianDigest } from "../lib/contracts.js";
 import { LIVE, SendError, loadCampaign, savedCampaigns, send } from "../lib/live.js";
 import { useLive } from "../lib/useLive.js";
 import { k, t } from "../lib/i18n.js";
-import { Button, Field, Hash, Notice, PageHead, Sigil, TxNotice, friendlyError, nextPaint, useToast } from "./ui.jsx";
+import { Button, Field, Hash, Notice, PageHead, Segmented, Sigil, TxNotice, friendlyError, nextPaint, useToast } from "./ui.jsx";
 
 const VAULT = DEPLOYED.vaultAddress || "0x0000000000000000000000000000000000005161";
 const SAMPLE_SHOP = "0x70586BeEB7b7Aa2e7966DF9c8493C6CbFd75C625";
+/** What two everyday keys can do, with the exact message the vault expects them to sign. */
+const JOBS = {
+  approve: { label: k("Approve a shop"), icon: Store, done: k("Shop approved"), fail: k("The shop wasn't approved") },
+  remove: { label: k("Remove a shop"), icon: Store, done: k("Shop removed"), fail: k("The shop wasn't removed") },
+  cancel: { label: k("Cancel a voucher"), icon: Ban, done: k("Voucher cancelled"), fail: k("The voucher wasn't cancelled") },
+};
+
+function jobCall(job, target) {
+  if (job === "cancel") {
+    return {
+      call: "guardianCancelVoucher",
+      args: [target],
+      actionHash: solidityPackedKeccak256(["string", "bytes32"], ["CANCEL_VOUCHER", target]),
+    };
+  }
+  const approved = job === "approve";
+  return {
+    call: "guardianSetMerchant",
+    args: [target, approved],
+    actionHash: solidityPackedKeccak256(["string", "address", "bool"], ["SET_MERCHANT", target, approved]),
+  };
+}
+
 const DAILY_NAMES = [k("Guardian 1"), k("Guardian 2"), k("Guardian 3")];
 const COLD_NAMES = [k("Cold key 1"), k("Cold key 2"), k("Cold key 3")];
 
@@ -46,7 +69,9 @@ export default function GuardianConsole({ guardianKeys, setGuardianKeys, wallet,
   const [campaignId, setCampaignId] = useState(
     () => savedCampaigns().find((c) => c.vault === DEPLOYED.vaultAddress)?.id || String(DEPLOYED.demoCampaignId)
   );
-  const [shop, setShop] = useState(SAMPLE_SHOP);
+  const [job, setJob] = useState("approve");
+  const [shop, setShop] = useState("");
+  const [lost, setLost] = useState("");
   const [dailyPicked, setDailyPicked] = useState([0, 2]);
   const [coldPicked, setColdPicked] = useState([0, 1]);
   const [daily, setDaily] = useState(null);
@@ -133,23 +158,24 @@ export default function GuardianConsole({ guardianKeys, setGuardianKeys, wallet,
     };
   }
 
-  async function approveShop() {
+  const shopAddress = readAddress(shop);
+  const typed = job === "cancel" ? lost.trim() : shop.trim();
+  const target = job === "cancel" ? (isHexString(lost.trim(), 32) ? lost.trim() : "") : shopAddress === ZeroAddress ? "" : shopAddress;
+
+  async function runJob() {
     setBusy("daily");
     setDaily(null);
     await nextPaint();
     try {
-      const merchant = inCharge ? shop.trim() : SAMPLE_SHOP;
       const result = await act({
-        call: "guardianSetMerchant",
-        args: [merchant, true],
-        actionHash: solidityPackedKeccak256(["string", "address", "bool"], ["SET_MERCHANT", merchant, true]),
+        ...jobCall(job, inCharge ? target : job === "cancel" ? ZeroHash : SAMPLE_SHOP),
         keys: quorum.ml,
         picked: dailyPicked,
         sign: signMLDSA65,
         verify: (pk, msg, sig) => verifyMLDSA65OnChain(pk, sig, msg),
         report: setDaily,
       });
-      if (result) setDaily({ ...result, done: t("Shop approved") });
+      if (result) setDaily({ ...result, done: t(JOBS[job].done) });
     } catch (err) {
       setDaily({ error: friendlyError(err) });
     } finally {
@@ -187,7 +213,6 @@ export default function GuardianConsole({ guardianKeys, setGuardianKeys, wallet,
   const need = (n) => (n === 1 ? t("Pick 1 more guardian") : t("Pick 2 more guardians"));
   const locked = !quorum || !!busy;
   const mustConnect = inCharge && !wallet;
-  const shopOk = !inCharge || isAddress(shop.trim());
 
   return (
     <div className="page">
@@ -255,7 +280,7 @@ export default function GuardianConsole({ guardianKeys, setGuardianKeys, wallet,
       <div className="split">
         <section className="panel tier tier-green">
           <h2>{t("Everyday keys")}</h2>
-          <p className="panel-lead">{t("Approve shops, cancel lost vouchers and open new payment rounds.")}</p>
+          <p className="panel-lead">{t("Approve or remove shops, and cancel lost vouchers.")}</p>
           <KeyPicker
             keys={quorum?.ml}
             names={DAILY_NAMES}
@@ -264,22 +289,40 @@ export default function GuardianConsole({ guardianKeys, setGuardianKeys, wallet,
             onToggle={toggle(setDailyPicked)}
             disabled={!!busy}
           />
-          {inCharge && (
-            <Field label={t("Shop address")} error={shopOk ? "" : t("That isn't a valid address.")}>
-              <input className="input code" spellCheck="false" value={shop} onChange={(e) => setShop(e.target.value)} />
+          <Segmented
+            label={t("What to do")}
+            value={job}
+            onChange={(next) => {
+              setJob(next);
+              setDaily(null);
+            }}
+            options={Object.entries(JOBS).map(([value, { label }]) => ({ value, label: t(label) }))}
+          />
+          {inCharge && job === "cancel" && (
+            <Field
+              label={t("Voucher number")}
+              hint={t("The holder can copy it on the claim page. What's left goes back to the pool.")}
+              error={typed && !target ? t("That isn't a voucher number. It starts with 0x and has 64 more characters.") : ""}
+            >
+              <input className="input code" placeholder="0x…" spellCheck="false" value={lost} onChange={(e) => setLost(e.target.value)} />
+            </Field>
+          )}
+          {inCharge && job !== "cancel" && (
+            <Field label={t("Shop address")} error={typed && !target ? t("That isn't a valid address.") : ""}>
+              <input className="input code" placeholder="0x…" spellCheck="false" value={shop} onChange={(e) => setShop(e.target.value)} />
             </Field>
           )}
           <Button
-            variant="primary"
+            variant={job === "approve" ? "primary" : "danger"}
             className="btn-block"
-            icon={Store}
+            icon={JOBS[job].icon}
             busy={busy === "daily"}
-            disabled={locked || needDaily > 0 || mustConnect || !shopOk}
-            onClick={approveShop}
+            disabled={locked || needDaily > 0 || mustConnect || (inCharge && !target)}
+            onClick={runJob}
           >
-            {busy === "daily" ? t("Checking with X Layer") : needDaily > 0 ? need(needDaily) : t("Approve a shop")}
+            {busy === "daily" ? t("Checking with X Layer") : needDaily > 0 ? need(needDaily) : t(JOBS[job].label)}
           </Button>
-          <TxNotice status={daily} failTitle={t("The shop wasn't approved")}>
+          <TxNotice status={daily} failTitle={t(JOBS[job].fail)}>
             {daily?.note && <p>{daily.note}</p>}
           </TxNotice>
           <p className="spec">{t("ML-DSA-65, 9,006 gas for each check")}</p>
@@ -287,7 +330,7 @@ export default function GuardianConsole({ guardianKeys, setGuardianKeys, wallet,
 
         <section className="panel tier tier-blue">
           <h2>{t("Cold keys")}</h2>
-          <p className="panel-lead">{t("Freeze the pool in an emergency or replace everyday keys.")}</p>
+          <p className="panel-lead">{t("Freeze the pool in an emergency, and reopen it afterwards.")}</p>
           <KeyPicker
             keys={quorum?.slh}
             names={COLD_NAMES}

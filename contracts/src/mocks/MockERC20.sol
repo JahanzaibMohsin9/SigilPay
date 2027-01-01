@@ -44,7 +44,7 @@ contract MockERC20 {
         return true;
     }
 
-    function transferFrom(address from, address to, uint256 amount) external returns (bool) {
+    function transferFrom(address from, address to, uint256 amount) external virtual returns (bool) {
         require(balanceOf[from] >= amount, "INSUFFICIENT_BALANCE");
         uint256 allowed = allowance[from][msg.sender];
         require(allowed >= amount, "INSUFFICIENT_ALLOWANCE");

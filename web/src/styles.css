@@ -470,6 +470,17 @@ main:focus {
   box-shadow: 0 1px 2px rgb(17 33 26 / 0.18);
 }
 
+.panel .segmented {
+  display: flex;
+}
+
+.panel .segmented button {
+  flex: 1;
+  padding: 4px 8px;
+  line-height: 1.25;
+  white-space: normal;
+}
+
 .switch {
   display: inline-flex;
   align-items: center;
@@ -1170,7 +1181,7 @@ select.input {
   margin-bottom: 22px;
 }
 
-.section-head > div {
+.section-head > div:first-child {
   flex: 1 1 320px;
 }
 
@@ -1700,6 +1711,10 @@ select.input {
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+.panel > .mine {
+  margin-top: 18px;
 }
 
 .mine li {

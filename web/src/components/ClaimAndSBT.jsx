@@ -1,7 +1,7 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Download, RefreshCw, ShieldCheck, Ticket, Upload } from "lucide-react";
 import { getBytes } from "ethers";
-import { signMLDSA65, exportIdentityBackup, importIdentityBackup, rotateBrowserIdentity } from "../lib/pq.js";
+import { signMLDSA65, exportIdentityBackup, readIdentityBackup, rotateBrowserIdentity, storeIdentity } from "../lib/pq.js";
 import { DEPLOYED, verifyMLDSA65OnChain, toXkoAddress } from "../lib/xlayer.js";
 import { computeSbtMintDigest, computeClaimDigest, computeOpenDropNullifier, computeVoucherId } from "../lib/contracts.js";
 import { computeNullifier } from "../lib/merkle.js";
@@ -42,15 +42,18 @@ export const dateText = (unix) =>
     year: "numeric",
   });
 
+const linkInUrl = () => parseClaimUrlParams(window.location.search, window.location.hash);
+
 export default function ClaimAndSBT({ identity, setIdentity, wallet, onConnectWallet }) {
   const toast = useToast();
-  const [urlInit] = useState(() => parseClaimUrlParams(window.location.search, window.location.hash));
-  const [campaignId, setCampaignId] = useState(urlInit.campaign || String(DEPLOYED.demoCampaignId || 1));
-  const [accessCode, setAccessCode] = useState(urlInit.code || "XLAYERPQ");
+  const [link, setLink] = useState(linkInUrl);
+  const [campaignId, setCampaignId] = useState(link.campaign || String(DEPLOYED.demoCampaignId || 1));
+  const [accessCode, setAccessCode] = useState(link.code || "XLAYERPQ");
   const [claimStatus, setClaimStatus] = useState(null);
   const [sbtStatus, setSbtStatus] = useState(null);
   const [demoCount, setDemoCount] = useState(1);
   const [confirmRotate, setConfirmRotate] = useState(false);
+  const [incoming, setIncoming] = useState(null);
   const [busy, setBusy] = useState("");
   const [counted, setCounted] = useState(0);
   const fileInputRef = useRef(null);
@@ -58,6 +61,20 @@ export default function ClaimAndSBT({ identity, setIdentity, wallet, onConnectWa
   const id = campaignId.trim();
   const campaignOk = /^\d{1,18}$/.test(id);
   const fingerprint = identity.fingerprint;
+
+  // Opening a second claim link in this tab only changes the part after the #.
+  useEffect(() => {
+    const onHash = () => {
+      const next = linkInUrl();
+      if (!next.campaign) return;
+      setLink(next);
+      setCampaignId(next.campaign);
+      setAccessCode(next.code);
+      setClaimStatus(null);
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
 
   const pool = useLive(async () => {
     if (!campaignOk) return null;
@@ -67,6 +84,13 @@ export default function ClaimAndSBT({ identity, setIdentity, wallet, onConnectWa
       (await read.vault.nullifierUsed(id, computeOpenDropNullifier(id, campaign.round, fingerprint)));
     return { campaign, voucher, taken };
   }, [id, fingerprint]);
+  const code = accessCode.trim();
+  const isPrivate = Boolean(pool.data?.campaign.isPrivate);
+  // On a private list each code works once, whoever uses it.
+  const codeUsed = useLive(
+    async () => isPrivate && Boolean(code) && (await read.vault.nullifierUsed(id, computeNullifier(id, code))),
+    [id, isPrivate, code]
+  );
   const mine = useLive(async () => {
     const pass = await loadPass(fingerprint);
     return pass ? { pass } : { pass: null, nextId: (await read.sbt.totalSupply()) + 1n };
@@ -88,6 +112,7 @@ export default function ClaimAndSBT({ identity, setIdentity, wallet, onConnectWa
 
   function reload() {
     pool.reload();
+    codeUsed.reload();
     mine.reload();
   }
 
@@ -117,22 +142,24 @@ export default function ClaimAndSBT({ identity, setIdentity, wallet, onConnectWa
     toast(t("Key saved. The file isn't encrypted, so keep it somewhere private."));
   }
 
-  function handleImportFile(e) {
+  async function handleImportFile(e) {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      try {
-        const restored = importIdentityBackup(String(reader.result));
-        setIdentity(restored);
-        resetProofs();
-        toast(t("Key {key} restored.", { key: shortHash(restored.fingerprint) }));
-      } catch {
-        toast(t("That file couldn't be used. Choose a SigilPay key file."), "bad");
-      }
-    };
-    reader.readAsText(file);
     e.target.value = "";
+    try {
+      const restored = readIdentityBackup(await file.text());
+      if (restored.fingerprint === fingerprint) toast(t("That's the key this browser already uses."));
+      else setIncoming(restored);
+    } catch {
+      toast(t("That file couldn't be used. Choose a SigilPay key file."), "bad");
+    }
+  }
+
+  function handleRestore() {
+    setIdentity(storeIdentity(incoming));
+    resetProofs();
+    setIncoming(null);
+    toast(t("Key {key} restored.", { key: shortHash(incoming.fingerprint) }));
   }
 
   function handleRotate() {
@@ -192,7 +219,6 @@ export default function ClaimAndSBT({ identity, setIdentity, wallet, onConnectWa
     try {
       // Read again here, so a round that opened a moment ago is the one that gets signed.
       const target = LIVE ? await loadCampaign(id) : { round: 1, isPrivate: false };
-      const code = accessCode.trim();
       const nullifier = target.isPrivate
         ? computeNullifier(id, code)
         : computeOpenDropNullifier(id, target.round, fingerprint);
@@ -214,7 +240,7 @@ export default function ClaimAndSBT({ identity, setIdentity, wallet, onConnectWa
           args: [
             id,
             nullifier,
-            target.isPrivate ? urlInit.proof : [],
+            target.isPrivate ? link.proof : [],
             target.isPrivate ? "" : code,
             activeAddress,
             identity.publicKeyHex,
@@ -248,6 +274,15 @@ export default function ClaimAndSBT({ identity, setIdentity, wallet, onConnectWa
   const justClaimed = Boolean(claimStatus?.done);
   const held = LIVE ? Boolean(voucher?.active) : justClaimed;
   const voucherId = held ? voucher?.voucherId || claimStatus?.voucherId : "";
+  const taken = pool.data?.taken || codeUsed.data;
+  // Why nobody can claim here any more. A frozen campaign has its own notice below.
+  const over = !campaign
+    ? ""
+    : campaign.expiresAt <= Date.now() / 1000
+      ? t("This campaign has ended.")
+      : campaign.vouchersLeft < 1
+        ? t("Every voucher in this campaign has been claimed.")
+        : "";
   const problem = LIVE && campaignOk && pool.error ? friendlyError(pool.error) : "";
 
   const rows = LIVE
@@ -296,12 +331,13 @@ export default function ClaimAndSBT({ identity, setIdentity, wallet, onConnectWa
                 variant="primary"
                 icon={Ticket}
                 busy={busy === "claim"}
-                disabled={!!busy || !campaignOk || (LIVE && (!campaign || pool.data.taken))}
+                disabled={!!busy || !campaignOk || (LIVE && (!campaign || campaign.frozen || taken || !!over))}
               >
-                {busy === "claim" ? t("Checking with X Layer") : pool.data?.taken ? t("Already claimed") : t("Sign and claim")}
+                {busy === "claim" ? t("Checking with X Layer") : taken ? t("Already claimed") : t("Sign and claim")}
               </Button>
               {!wallet && <Button onClick={onConnectWallet}>{t("Connect a wallet")}</Button>}
             </div>
+            {over && !held && !taken && <p className="care-note">{over}</p>}
           </form>
 
           <TxNotice status={claimStatus} failTitle={t("The claim didn't go through")}>
@@ -334,6 +370,11 @@ export default function ClaimAndSBT({ identity, setIdentity, wallet, onConnectWa
               stamp={held && <Stamp>{t("Verified")}</Stamp>}
             />
           </div>
+          {held && (
+            <div className="actions">
+              <CopyButton text={voucherId} label={t("Copy voucher number")} />
+            </div>
+          )}
           {campaign?.frozen && !claimStatus && (
             <Notice tone="bad" title={t("This campaign is frozen")}>
               {t("Its cold guardians have stopped claims and payments.")}
@@ -394,7 +435,28 @@ export default function ClaimAndSBT({ identity, setIdentity, wallet, onConnectWa
             <CopyButton text={xkoAddr} />
           </div>
           <input ref={fileInputRef} type="file" accept="application/json" hidden onChange={handleImportFile} />
-          {confirmRotate ? (
+          {identity.kept === false && (
+            <Notice tone="bad" title={t("This browser won't keep your key")}>
+              {t("It's gone when you close this page. Back it up now, before you claim anything.")}
+            </Notice>
+          )}
+          {incoming ? (
+            <div className="confirm" role="alertdialog" aria-label={t("Restore key")}>
+              <p>
+                {t("Use key {key} from that file? It replaces the one in this browser. Without a backup, you lose access to anything the current one holds.", {
+                  key: shortHash(incoming.fingerprint),
+                })}
+              </p>
+              <div className="actions">
+                <Button small variant="danger" onClick={handleRestore}>
+                  {t("Replace key")}
+                </Button>
+                <Button small autoFocus onClick={() => setIncoming(null)}>
+                  {t("Keep current key")}
+                </Button>
+              </div>
+            </div>
+          ) : confirmRotate ? (
             <div className="confirm" role="alertdialog" aria-label={t("Replace your key")}>
               <p>{t("Replace your key? Without a backup, you lose access to anything the current one holds.")}</p>
               <div className="actions">

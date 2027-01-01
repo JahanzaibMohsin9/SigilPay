@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
@@ -21,8 +23,46 @@ const relayInDev = {
   },
 };
 
+const near = (path) => new URL(path, import.meta.url);
+const vercel = JSON.parse(readFileSync(near("./vercel.json"), "utf8"));
+const siteHeaders = Object.fromEntries(vercel.headers[0].headers.map(({ key, value }) => [key, value]));
+
+/** Writes dist/sw.js with the names of the files this build made, so the app works offline after one visit. */
+const offline = {
+  name: "sigilpay-offline",
+  apply: "build",
+  enforce: "post",
+  generateBundle(_, bundle) {
+    // Browsers that run this app all read woff2, so the older font files aren't worth storing.
+    const built = Object.keys(bundle).filter((name) => name.startsWith("assets/") && !name.endsWith(".woff"));
+    const files = ["/index.html", "/logo.svg", "/favicon.svg", "/manifest.webmanifest", ...built.sort().map((name) => `/${name}`)];
+    const source = readFileSync(near("./sw.js"), "utf8");
+    const version = createHash("sha256").update(source).update(files.join()).digest("hex").slice(0, 12);
+    this.emitFile({
+      type: "asset",
+      fileName: "sw.js",
+      source: source.replace("__VERSION__", version).replace("__FILES__", JSON.stringify(files)),
+    });
+  },
+};
+
+/** The site's security policy names the one RPC it may call. Stops a deploy that would be cut off from X Layer. */
+const rpcAllowed = {
+  name: "sigilpay-rpc-allowed",
+  apply: "build",
+  configResolved({ env }) {
+    const url = env.VITE_XLAYER_RPC_URL;
+    if (!process.env.VERCEL || !url) return;
+    if (!siteHeaders["Content-Security-Policy"].includes(new URL(url).origin)) {
+      throw new Error(`Add ${new URL(url).origin} to connect-src in web/vercel.json, or browsers will block it.`);
+    }
+  },
+};
+
 export default defineConfig({
-  plugins: [react(), relayInDev],
+  plugins: [react(), relayInDev, offline, rpcAllowed],
+  // `npm run preview` serves the build under the same policy as the live site.
+  preview: { headers: siteHeaders },
   server: {
     port: 5173,
   },

@@ -23,6 +23,10 @@ import {SigilPassSBT} from "./SigilPassSBT.sol";
 contract SigilVault {
     uint256 public constant MAX_FEE_BPS = 500; // Hard cap: 5.00%
     uint256 public constant BPS_DENOMINATOR = 10_000;
+    /// @notice Keeps `refundExpired` affordable. Existing sponsors can always add more.
+    uint256 public constant MAX_SPONSORS = 100;
+    /// @dev Enough for a smart wallet to receive OKB, too little to use up the refund's gas.
+    uint256 private constant REFUND_CALL_GAS = 50_000;
 
     SigilPassSBT public immutable sbt;
     address public immutable feeTreasury;
@@ -120,7 +124,10 @@ contract SigilVault {
 
     mapping(bytes32 => Voucher) public vouchers;
     mapping(bytes32 => SpendingPass) public spendingPasses;
-    mapping(bytes32 => bool) public billSettled;
+    /// @notice Bills paid, by voucher. Kept per voucher so nobody can block a bill by using its number first.
+    mapping(bytes32 => mapping(bytes32 => bool)) public billSettled;
+    /// @notice Refunds that couldn't be delivered, by asset and sponsor. See `withdrawRefund`.
+    mapping(address => mapping(address => uint256)) public refundOwed;
 
     // ---- Events (Strictly zero PII) ----
     event CampaignCreated(
@@ -169,6 +176,8 @@ contract SigilVault {
     event GuardiansRotated(uint256 indexed campaignId, bytes32[3] newMlDsaGuardians);
     event CampaignRefunded(uint256 indexed campaignId, uint256 totalReturned, uint256 sponsorCount);
     event SponsorRefundPaid(uint256 indexed campaignId, address indexed sponsor, uint256 amount);
+    event SponsorRefundHeld(uint256 indexed campaignId, address indexed sponsor, uint256 amount);
+    event HeldRefundWithdrawn(address indexed asset, address indexed sponsor, address indexed to, uint256 amount);
 
     // ---- Errors ----
     error Reentrancy();
@@ -204,6 +213,8 @@ contract SigilVault {
     error TokenTransferFailed();
     error NativeTransferFailed();
     error UnexpectedMsgValue();
+    error NotAToken();
+    error TooManySponsors();
 
     modifier nonReentrant() {
         if (_reentrancyLock != 1) revert Reentrancy();
@@ -415,6 +426,8 @@ contract SigilVault {
     {
         if (p.voucherAmount == 0) revert InvalidAmount();
         if (p.expiresAt <= block.timestamp) revert InvalidExpiry();
+        // A call to an address with no code succeeds, so a missing token would look like a funded pool.
+        if (p.asset != address(0) && p.asset.code.length == 0) revert NotAToken();
         _requireDistinctGuardians(p.mlDsaGuardians);
         _requireDistinctGuardians(p.slhDsaColdGuardians);
 
@@ -578,7 +591,7 @@ contract SigilVault {
         if (req.amount > v.balance) revert InsufficientVoucherBalance();
         if (block.timestamp > req.deadline) revert BillExpired();
         if (req.nonce != v.nonce) revert InvalidNonce();
-        if (billSettled[req.billId]) revert BillAlreadySettled();
+        if (billSettled[req.voucherId][req.billId]) revert BillAlreadySettled();
 
         if (XLayerPQ.keyFingerprint(req.mlDsaPubKey) != v.mlDsaKeyHash) {
             revert InvalidMLDSASignature();
@@ -596,7 +609,7 @@ contract SigilVault {
             revert InvalidMLDSASignature();
         }
 
-        billSettled[req.billId] = true;
+        billSettled[req.voucherId][req.billId] = true;
         v.nonce += 1;
         v.balance -= req.amount;
         _settlePayout(c, req.voucherId, req.merchant, req.billId, req.amount, v.mlDsaKeyHash, false);
@@ -707,7 +720,7 @@ contract SigilVault {
         }
         if (amount > v.balance) revert InsufficientVoucherBalance();
         if (block.timestamp > deadline) revert BillExpired();
-        if (billSettled[billId]) revert BillAlreadySettled();
+        if (billSettled[sp.voucherId][billId]) revert BillAlreadySettled();
         if (XLayerPQ.keyFingerprint(passMlDsaPubKey) != sp.passKeyHash) {
             revert InvalidMLDSASignature();
         }
@@ -717,7 +730,7 @@ contract SigilVault {
             revert InvalidMLDSASignature();
         }
 
-        billSettled[billId] = true;
+        billSettled[sp.voucherId][billId] = true;
         sp.spent += amount;
         sp.uses += 1;
         v.balance -= amount;
@@ -820,14 +833,22 @@ contract SigilVault {
 
     // ---- Exact Dust-Free Multi-Sponsor Pro-Rata Refunds ----
 
+    /**
+     * @notice Splits a finished campaign's unclaimed money between its sponsors. Anyone can call it.
+     *         It can run again if guardians cancel a voucher later and its money returns to the pool.
+     * @dev A sponsor that refuses its payment can't hold up the others: its share is kept in
+     *      `refundOwed` for it to collect. Held shares count as refunded in the campaign's books.
+     */
     function refundExpired(uint256 campaignId) external nonReentrant {
         Campaign storage c = _campaigns[campaignId];
         if (c.id == 0) revert CampaignNotFound();
-        if (c.refunded) revert CampaignAlreadyRefunded();
         if (block.timestamp < c.expiresAt) revert CampaignNotExpired();
 
         uint256 pool = c.unclaimedBalance;
-        if (pool == 0) revert NothingToRefund();
+        if (pool == 0) {
+            if (c.refunded) revert CampaignAlreadyRefunded();
+            revert NothingToRefund();
+        }
 
         c.unclaimedBalance = 0;
         c.totalRefunded += pool;
@@ -848,8 +869,12 @@ contract SigilVault {
                 distributed += share;
             }
             if (share > 0) {
-                _payoutAsset(c.asset, sponsor, share);
-                emit SponsorRefundPaid(campaignId, sponsor, share);
+                if (_tryPayout(c.asset, sponsor, share, REFUND_CALL_GAS)) {
+                    emit SponsorRefundPaid(campaignId, sponsor, share);
+                } else {
+                    refundOwed[c.asset][sponsor] += share;
+                    emit SponsorRefundHeld(campaignId, sponsor, share);
+                }
             }
             unchecked {
                 ++i;
@@ -857,6 +882,16 @@ contract SigilVault {
         }
 
         emit CampaignRefunded(campaignId, pool, count);
+    }
+
+    /// @notice Collects refunds that couldn't be delivered to the caller, to any address it picks.
+    function withdrawRefund(address asset, address to) external nonReentrant returns (uint256 amount) {
+        if (to == address(0)) revert ZeroAddress();
+        amount = refundOwed[asset][msg.sender];
+        if (amount == 0) revert NothingToRefund();
+        refundOwed[asset][msg.sender] = 0;
+        _payoutAsset(asset, to, amount);
+        emit HeldRefundWithdrawn(asset, msg.sender, to, amount);
     }
 
     // ---- Internal Helpers ----
@@ -937,6 +972,7 @@ contract SigilVault {
 
     function _recordSponsorFunding(Campaign storage c, address sponsor, uint256 amount) internal {
         if (sponsorContribution[c.id][sponsor] == 0) {
+            if (_campaignSponsors[c.id].length >= MAX_SPONSORS) revert TooManySponsors();
             _campaignSponsors[c.id].push(sponsor);
         }
         sponsorContribution[c.id][sponsor] += amount;
@@ -944,6 +980,7 @@ contract SigilVault {
         c.unclaimedBalance += amount;
     }
 
+    /// @dev Returns what actually arrived, so a token that takes a fee can't leave a pool short.
     function _collectFunds(address asset, address from, uint256 amount) internal returns (uint256) {
         if (asset == address(0)) {
             if (msg.value != amount) revert UnexpectedMsgValue();
@@ -952,26 +989,46 @@ contract SigilVault {
         if (msg.value != 0) revert UnexpectedMsgValue();
         if (amount == 0) return 0;
 
-        (bool ok, bytes memory data) = asset.call(
-            abi.encodeWithSelector(0x23b872dd, from, address(this), amount) // transferFrom
-        );
-        if (!ok || (data.length != 0 && !abi.decode(data, (bool)))) {
+        uint256 before = _tokenBalance(asset);
+        // transferFrom(address,address,uint256)
+        if (!_callToken(asset, abi.encodeWithSelector(0x23b872dd, from, address(this), amount))) {
             revert TokenTransferFailed();
         }
-        return amount;
+        uint256 afterwards = _tokenBalance(asset);
+        if (afterwards <= before) revert TokenTransferFailed();
+        return afterwards - before;
     }
 
     function _payoutAsset(address asset, address to, uint256 amount) internal {
-        if (asset == address(0)) {
-            (bool ok, ) = to.call{value: amount}("");
-            if (!ok) revert NativeTransferFailed();
-            return;
+        if (_tryPayout(asset, to, amount, gasleft())) return;
+        if (asset == address(0)) revert NativeTransferFailed();
+        revert TokenTransferFailed();
+    }
+
+    /// @dev `nativeGas` limits what an OKB recipient can spend. Tokens don't call the recipient.
+    function _tryPayout(address asset, address to, uint256 amount, uint256 nativeGas) internal returns (bool ok) {
+        if (asset != address(0)) {
+            // transfer(address,uint256)
+            return _callToken(asset, abi.encodeWithSelector(0xa9059cbb, to, amount));
         }
-        (bool okToken, bytes memory data) = asset.call(
-            abi.encodeWithSelector(0xa9059cbb, to, amount) // transfer
-        );
-        if (!okToken || (data.length != 0 && !abi.decode(data, (bool)))) {
-            revert TokenTransferFailed();
+        assembly ("memory-safe") {
+            // Ignores any returned data, so a recipient can't make the vault pay to copy it.
+            ok := call(nativeGas, to, amount, 0, 0, 0, 0)
         }
+    }
+
+    /// @dev Some tokens return nothing and some return false, so both answers are handled.
+    function _callToken(address asset, bytes memory data) private returns (bool) {
+        if (asset.code.length == 0) return false;
+        (bool ok, bytes memory ret) = asset.call(data);
+        if (!ok) return false;
+        return ret.length == 0 || (ret.length >= 32 && abi.decode(ret, (uint256)) == 1);
+    }
+
+    function _tokenBalance(address asset) private view returns (uint256) {
+        // balanceOf(address)
+        (bool ok, bytes memory ret) = asset.staticcall(abi.encodeWithSelector(0x70a08231, address(this)));
+        if (!ok || ret.length < 32) revert NotAToken();
+        return abi.decode(ret, (uint256));
     }
 }

@@ -42,7 +42,7 @@ npm run judge            # 8 checks against the deployed contracts
 npm run simulate         # claim, pay and link a wallet on the live contracts, read-only
 npm run probe:pq         # both post-quantum precompiles, real and forged
 npm run dry-run          # 21 contract actions on the real precompiles
-npm run contracts:test   # 20 contract tests
+npm run contracts:test   # 29 contract tests
 ```
 
 `npm run judge` should end with `Summary: 8 passed, 0 failed, 0 skipped`. It checks that the deployed vault accepts real ML-DSA-65 and SLH-DSA signatures and refuses forged ones, and that the public campaign's books balance exactly.
@@ -62,4 +62,5 @@ The [README](../README.md#live-on-x-layer-mainnet) links one real transaction fo
 
 - SigilPasses No. 1 and No. 2 came from our own proof run. Later ones came from the public campaign.
 - The demo shop is ours.
-- The contracts haven't had an independent audit. [The architecture notes](ARCHITECTURE.md) list the known limits.
+- The contracts haven't had an independent audit. Our own review found five issues in the live pair. They're fixed in this repository but not yet deployed, and [the architecture notes](ARCHITECTURE.md#7-known-issues-in-the-deployed-contracts) describe each one.
+- So `contracts:test` and `dry-run` test the newer source, while `judge` and `simulate` test what's live.

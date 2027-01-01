@@ -69,7 +69,7 @@ Brands, Pump.fun / Web3 token communities, DAOs, and local merchants distribute 
 | **1. Commercialization & Business Model** | Built-in **0.50% (`50 bps`) settlement fee** on every merchant redemption (`99.50%` instant net payout) + B2B Campaign Studio for brands, DAOs, and Pump.fun creators running anti-dump loyalty vouchers and private contributor payouts. A relayed claim costs about $0.0008 in gas, so a payment covers its own gas from about $0.10. See [`docs/BUSINESS.md`](docs/BUSINESS.md). |
 | **2. User & Onchain Activity** | Zero-setup claim links & Telegram/X Red Packets lower onboarding to 15 seconds, auto-minting a soulbound **SigilPass PQ SBT** that tracks each user's cumulative verified PQ transactions on X Layer Mainnet. |
 | **3. Deep Post-Quantum Integration** | Load-bearing integration of **both** X Layer Mainnet PQ precompiles — **ML-DSA-65 (`...0100`, ~9,006 gas)** for all daily claims, QR bills, passes, and SBT proofs + **SLH-DSA-SHA2-128s (`...0101`, 30,000 gas)** for cold freezes & key rotation — plus **XKO address** formatting (`okx/xlayer-sdk`), **OKX Wallet**, and **ERC-5192 SBTs**. |
-| **4. Completeness & UX** | Full-stack Foundry Solidity contracts (20 unit & 256-run fuzz tests passing), a gas relayer so people can claim without a wallet, wallet linking and paper-backup recovery for every SigilPass, English and Chinese, interactive live mainnet precompile attack simulator, offline QR Merchant Till with batch settlement, Dual-PQ Guardian console, and 1-command `npm run judge` verifier. |
+| **4. Completeness & UX** | Full-stack Foundry Solidity contracts (29 unit, fuzz and invariant tests passing), a gas relayer so people can claim without a wallet, wallet linking and paper-backup recovery for every SigilPass, English and Chinese, interactive live mainnet precompile attack simulator, offline QR Merchant Till with batch settlement, Dual-PQ Guardian console, and 1-command `npm run judge` verifier. |
 
 ---
 
@@ -130,6 +130,8 @@ Gas measured on X Layer Mainnet, with the transaction that used it:
 
 <!-- mainnet:end -->
 
+> **The contracts in this repository are newer than the ones on mainnet.** The live pair was deployed from commit [`3117a5e`](https://github.com/JahanzaibMohsin9/SigilPay/tree/3117a5e/contracts/src) and can't be changed. A later review found five issues in it, which are fixed here but not yet deployed. Read [the list](docs/ARCHITECTURE.md#7-known-issues-in-the-deployed-contracts) before you fund a campaign, and only put in what you can afford to lose.
+
 ---
 
 ## Quickstart & Independent Verification (Under 60 Seconds)
@@ -147,14 +149,14 @@ npm run probe:pq
 # 2. Run the independent read-only judge verifier against X Layer Mainnet
 npm run judge
 
-# 3. Run all 20 Foundry Solidity unit & 256-run fuzz tests
+# 3. Run all 29 Foundry unit, fuzz and invariant tests
 npm run contracts:test
 
 # 4. Run every contract action against the real mainnet precompiles, without sending anything
 npm run dry-run
 
 # 5. Run web SDK & cryptography unit tests and launch the app
-cd web && npm install --legacy-peer-deps && npm test && npm run dev
+cd web && npm ci && npm test && npm run dev
 ```
 
 Open `http://localhost:5173` to access:
@@ -195,6 +197,7 @@ To rehearse for free, run `npm run local-chain` in one terminal and point `XLAYE
 | [`contracts/src/SigilPassSBT.sol`](contracts/src/SigilPassSBT.sol) | ERC-721 + ERC-5192 Soulbound Post-Quantum Identity with fully onchain SVG metadata |
 | [`contracts/src/SigilVault.sol`](contracts/src/SigilVault.sol) | Multi-asset programmable voucher vault, commercial fee engine, bounded passes, dual-PQ guardians, and exact refunds |
 | [`contracts/test/SigilPay.t.sol`](contracts/test/SigilPay.t.sol) | 17 Foundry tests including 256-run fuzz verification of dust-free multi-sponsor refunds |
+| [`contracts/test/SigilPaySafety.t.sol`](contracts/test/SigilPaySafety.t.sol) | Regression tests for the [known issues](docs/ARCHITECTURE.md#7-known-issues-in-the-deployed-contracts), and an invariant that the vault always holds enough to pay everyone |
 | [`contracts/test/SigilPassCard.t.sol`](contracts/test/SigilPassCard.t.sol) | Checks that the onchain SigilPass card matches the web preview exactly and that `tokenURI()` stays under 4M gas |
 | [`web/src/lib/`](web/src/lib/) | Browser PQ crypto (`@noble/post-quantum` pinned to `0.7.1` matching `okx/xlayer-sdk`), XKO addresses, OKX Wallet connector, Merkle & offline bill engine |
 | [`web/api/relay.js`](web/api/relay.js) | Gas relayer. It sends six signed calls and nothing else, with rate and gas limits |

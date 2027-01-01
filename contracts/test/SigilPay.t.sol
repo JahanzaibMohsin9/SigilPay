@@ -41,7 +41,8 @@ contract MockSLHDSAPrecompile {
     }
 }
 
-contract SigilPayTest is Test {
+/// @dev Deploys the contracts and makes keys and signatures for the mock precompiles.
+abstract contract SigilPayBase is Test {
     SigilPassSBT internal sbt;
     SigilVault internal vault;
     MockERC20 internal usdt;
@@ -62,7 +63,7 @@ contract SigilPayTest is Test {
     bytes internal gSlhPk2;
     bytes internal gSlhPk3;
 
-    function setUp() public {
+    function setUp() public virtual {
         MockMLDSA65Precompile mlStub = new MockMLDSA65Precompile();
         MockSLHDSAPrecompile slhStub = new MockSLHDSAPrecompile();
         vm.etch(XLayerPQ.ML_DSA_65_PRECOMPILE, address(mlStub).code);
@@ -158,6 +159,13 @@ contract SigilPayTest is Test {
         vm.stopPrank();
     }
 
+    function _mintPass(string memory label, address to) internal returns (uint256 tokenId, bytes memory pk) {
+        pk = _makeMlPk(label);
+        tokenId = sbt.mintWithProof(to, pk, _signMl(pk, sbt.mintDigest(to, keccak256(pk))));
+    }
+}
+
+contract SigilPayTest is SigilPayBase {
     // ---- Tests ----
 
     function test_DirectSBTMintAndSoulboundLock() public {
@@ -695,11 +703,6 @@ contract SigilPayTest is Test {
     // ---- SigilPass: wallet linking and SLH-DSA recovery ----
 
     address internal okxWallet = address(0xD001);
-
-    function _mintPass(string memory label, address to) internal returns (uint256 tokenId, bytes memory pk) {
-        pk = _makeMlPk(label);
-        tokenId = sbt.mintWithProof(to, pk, _signMl(pk, sbt.mintDigest(to, keccak256(pk))));
-    }
 
     function _setRecovery(uint256 tokenId, bytes memory pk, bytes memory slhPk) internal {
         bytes32 h = keccak256(slhPk);

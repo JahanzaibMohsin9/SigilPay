@@ -5,6 +5,12 @@ import { ALLOWED_CALLS, RelayError, relay } from "../server/relay-core.js";
 
 let cached;
 
+/** A limit from the environment. A typo falls back to the default, because NaN would mean no limit. */
+export function limitFrom(value, fallback) {
+  const text = String(value ?? "").trim();
+  return /^\d{1,9}$/.test(text) ? Number(text) : fallback;
+}
+
 function setup() {
   if (cached) return cached;
   const env = process.env;
@@ -18,10 +24,10 @@ function setup() {
     vaultAddress,
     sbtAddress,
     limits: {
-      perIp: { max: Number(env.RELAY_PER_IP_HOUR || 12), seconds: 3600 },
-      perKey: { max: Number(env.RELAY_PER_KEY_HOUR || 8), seconds: 3600 },
-      global: { max: Number(env.RELAY_PER_DAY || 400), seconds: 86400 },
-      maxGas: BigInt(env.RELAY_MAX_GAS || 4_000_000),
+      perIp: { max: limitFrom(env.RELAY_PER_IP_HOUR, 12), seconds: 3600 },
+      perKey: { max: limitFrom(env.RELAY_PER_KEY_HOUR, 8), seconds: 3600 },
+      global: { max: limitFrom(env.RELAY_PER_DAY, 400), seconds: 86400 },
+      maxGas: BigInt(limitFrom(env.RELAY_MAX_GAS, 4_000_000)),
       maxGasPrice: parseUnits(env.RELAY_MAX_GAS_PRICE_GWEI || "5", "gwei"),
       minBalance: parseEther(env.RELAY_MIN_BALANCE_OKB || "0.001"),
     },

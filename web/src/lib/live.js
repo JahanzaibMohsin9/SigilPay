@@ -5,16 +5,19 @@ import {
   JsonRpcProvider,
   ZeroAddress,
   ZeroHash,
+  concat,
   formatUnits,
   getAddress,
   isHexString,
   keccak256,
+  randomBytes,
   solidityPacked,
   toUtf8Bytes,
 } from "ethers";
 import { SIGIL_SBT_ABI, SIGIL_VAULT_ABI, computeVoucherId } from "./contracts.js";
 import { DEPLOYED, XLAYER_MAINNET } from "./xlayer.js";
 import { k, t } from "./i18n.js";
+import { savedList, storage } from "./storage.js";
 
 /** True once the contracts are deployed and their addresses are set at build time. */
 export const LIVE = Boolean(DEPLOYED.vaultAddress && DEPLOYED.sbtAddress);
@@ -96,6 +99,12 @@ const REASONS = {
   NoRecoveryKey: k("This pass has no paper backup."),
   WrongRecoveryKey: k("That recovery code belongs to a different pass."),
   TokenDoesNotExist: k("This key doesn't have a SigilPass yet."),
+  SelfLinkOnly: k("That address only accepts a pass it links itself."),
+  CampaignAlreadyRefunded: k("The unclaimed money has already been returned."),
+  NothingToRefund: k("There's no unclaimed money to return."),
+  TokenTransferFailed: k("The token refused the transfer."),
+  NotAToken: k("There's no token at that address on X Layer."),
+  TooManySponsors: k("This campaign can't take any more sponsors."),
   RATE_LIMITED: k("Too many requests. Wait a while and try again."),
   OUT_OF_FUNDS: k("The free relayer is out of gas money. Connect a wallet to send this yourself."),
   GAS_PRICE_HIGH: k("Gas is unusually expensive. Try again later."),
@@ -132,6 +141,7 @@ export function explain(err) {
     return new SendError("", t("You turned down the transaction in your wallet."));
   }
   if (err?.code === "INSUFFICIENT_FUNDS") return new SendError("", t("Your wallet doesn't have enough OKB for this."));
+  if (["NETWORK_ERROR", "SERVER_ERROR", "TIMEOUT"].includes(err?.code)) return new SendError("UPSTREAM");
   const reason = revertReason(err);
   return reason ? new SendError(reason) : err;
 }
@@ -180,7 +190,7 @@ export async function send({ contract, call, args, wallet, value = 0n, onHash })
   onHash?.(hash);
   const receipt = await rpc().waitForTransaction(hash, 1, 90_000).catch(() => null);
   if (!receipt) throw new SendError("", t("X Layer is taking a while. Follow the transaction link to see how it ends."));
-  if (receipt.status !== 1) throw new SendError("");
+  if (receipt.status !== 1) throw new SendError("REVERTED");
   return { hash, receipt, gasUsed: receipt.gasUsed };
 }
 
@@ -220,10 +230,14 @@ export async function approveToken(asset, amount, wallet) {
   const signer = await new BrowserProvider(wallet.provider, XLAYER_MAINNET.chainId).getSigner(wallet.address);
   const token = new Contract(asset, ERC20_ABI, signer);
   const allowed = () => token.allowance(wallet.address, addresses.vault);
-  if ((await allowed()) >= amount) return;
+  const already = await allowed();
+  if (already >= amount) return;
+  const approve = async (units) => rpc().waitForTransaction((await token.approve(addresses.vault, units)).hash, 1, 90_000);
   try {
-    const tx = await token.approve(addresses.vault, amount);
-    await rpc().waitForTransaction(tx.hash, 1, 90_000);
+    // Some tokens, USDT among them on other chains, only change an approval after it's been zero.
+    const blocked = already > 0n && (await token.approve.estimateGas(addresses.vault, amount).then(() => false, () => true));
+    if (blocked) await approve(0n);
+    await approve(amount);
   } catch (err) {
     throw explain(err);
   }
@@ -319,23 +333,18 @@ export function amountText(units, decimals, places = 6) {
   return `${Number(whole).toLocaleString("en-US")}${cut ? `.${cut}` : ""}`;
 }
 
-export const billNumber = (code) => keccak256(toUtf8Bytes(`SIGIL_BILL::${code}::${Date.now()}`));
+/** A bill number nobody can guess. The vault pays each number once, so a guessed one could be used up first. */
+export const billNumber = (code) => keccak256(concat([toUtf8Bytes(`SIGIL_BILL::${code}::`), randomBytes(16)]));
 
 // ---- Campaigns this browser created ----
 
 const CAMPAIGNS_KEY = "sigilpay.campaigns.v1";
 
-export function savedCampaigns() {
-  try {
-    const list = JSON.parse(localStorage.getItem(CAMPAIGNS_KEY) || "[]");
-    return Array.isArray(list) ? list : [];
-  } catch {
-    return [];
-  }
-}
+export const savedCampaigns = () => savedList(CAMPAIGNS_KEY);
 
-export function saveCampaign(entry) {
-  const list = [entry, ...savedCampaigns().filter((c) => c.id !== entry.id || c.vault !== entry.vault)];
-  localStorage.setItem(CAMPAIGNS_KEY, JSON.stringify(list));
-  window.dispatchEvent(new Event("sigilpay:campaigns"));
-}
+const others = (entry) => savedCampaigns().filter((c) => c.id !== entry.id || c.vault !== entry.vault);
+
+/** Returns false if the browser refused to keep it. */
+export const saveCampaign = (entry) => storage.set(CAMPAIGNS_KEY, JSON.stringify([entry, ...others(entry)]));
+
+export const forgetCampaign = (entry) => storage.set(CAMPAIGNS_KEY, JSON.stringify(others(entry)));

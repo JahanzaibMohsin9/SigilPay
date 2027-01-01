@@ -177,12 +177,28 @@ export function revertName(err) {
 }
 
 /**
+ * The part of an address that one person controls. Home connections get a whole IPv6 /64, which is
+ * more addresses than any limit could count, so those share one allowance.
+ */
+export function network(ip) {
+  const text = String(ip).toLowerCase().split("%")[0];
+  const mapped = text.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+  if (mapped) return mapped[1];
+  if (!text.includes(":")) return text;
+  const [head, tail] = text.split("::");
+  const left = head ? head.split(":") : [];
+  const right = tail ? tail.split(":") : [];
+  const groups = tail === undefined ? left : [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill("0"), ...right];
+  return `${groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, "")).join(":")}::/64`;
+}
+
+/**
  * Handles one relay request. Order matters: cheap checks first, then rate limits, then the
  * signature, then a dry run. Only a call that would succeed is ever signed and paid for.
  */
 export async function relay({ body, ip }, { config, chain, limiter }) {
   const call = decodeCall(body ?? {}, config);
-  await limiter.check(`ip:${ip}`, config.limits.perIp);
+  await limiter.check(`ip:${network(ip)}`, config.limits.perIp);
 
   const keys = await ALLOWED[call.target][call.name](call.args, { ...config, chain });
   for (const key of keys) await limiter.check(`key:${key}`, config.limits.perKey);
@@ -204,13 +220,15 @@ export async function relay({ body, ip }, { config, chain, limiter }) {
 
   const { gasPrice, balance } = await chain.funds();
   if (gasPrice > config.limits.maxGasPrice) refuse(503, "GAS_PRICE_HIGH", "Gas is unusually expensive. Try again later.");
-  if (balance < gasLimit * gasPrice + config.limits.minBalance) {
+  // `send` bids a tenth more than the going price.
+  if (balance < (gasLimit * gasPrice * 110n) / 100n + config.limits.minBalance) {
     refuse(503, "OUT_OF_FUNDS", "The relayer is out of gas money. Connect a wallet to send this yourself.");
   }
 
   // Counted last, so refused requests don't use up everyone's daily allowance.
   await limiter.check("all", config.limits.global);
   const hash = await chain.send(call.to, body.data, gasLimit, gasPrice);
-  await limiter.remember(fingerprint, hash);
+  // It's sent and paid for, so a store that's down must not turn this into an error.
+  await limiter.remember(fingerprint, hash).catch(() => {});
   return { hash };
 }

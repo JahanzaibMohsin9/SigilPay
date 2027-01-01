@@ -1,11 +1,10 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useDeferredValue, useEffect, useMemo, useState } from "react";
 import QRCode from "qrcode";
 import {
   Interface,
   ZeroAddress,
   ZeroHash,
   hexlify,
-  isAddress,
   keccak256,
   parseUnits,
   randomBytes,
@@ -13,26 +12,28 @@ import {
   toUtf8Bytes,
 } from "ethers";
 import { Coins, Download, KeyRound, Printer, Rocket, Send } from "lucide-react";
-import { parseAndAuditRoster } from "../lib/merkle.js";
+import { ROSTER_FORMAT, parseAndAuditRoster } from "../lib/merkle.js";
 import { signMLDSA65 } from "../lib/pq.js";
 import { encodeProof } from "../lib/sbtSvg.js";
 import { createGuardianKeys, exportGuardianKeys, signPair } from "../lib/guardianKeys.js";
 import { SIGIL_VAULT_ABI, computeGuardianDigest } from "../lib/contracts.js";
-import { DEPLOYED, TOKENS } from "../lib/xlayer.js";
+import { DEPLOYED, TOKENS, readAddress } from "../lib/xlayer.js";
 import {
   LIVE,
   amountText,
   approveToken,
   assetInfo,
+  forgetCampaign,
   loadCampaign,
   loadToken,
   read,
+  rpc,
   saveCampaign,
   savedCampaigns,
   send,
 } from "../lib/live.js";
 import { useLive } from "../lib/useLive.js";
-import { download } from "../lib/download.js";
+import { download, toCsv } from "../lib/download.js";
 import { k, t } from "../lib/i18n.js";
 import { parseAmount } from "./SpendingPasses.jsx";
 import { dateText } from "./ClaimAndSBT.jsx";
@@ -69,15 +70,24 @@ const KEY_SETS = [
   { name: k("Cold keys"), tone: "blue", from: "slh" },
 ];
 
-const myCampaigns = () => savedCampaigns().filter((c) => c.vault === DEPLOYED.vaultAddress);
-
-const unitsOrZero = (text, decimals) => {
-  try {
-    return parseUnits(text.trim(), decimals);
-  } catch {
-    return 0n;
-  }
+/** The address someone typed, or "" if it isn't one a payment could go to. */
+const payable = (text) => {
+  const address = readAddress(text);
+  return address === ZeroAddress ? "" : address;
 };
+
+const rosterOf = (c) => parseAndAuditRoster(c.csv, c.id, c.round, c.salt, c.format ?? 1);
+
+/** What the vault says about a saved campaign. One that can't be read doesn't hide the others. */
+async function campaignState(c) {
+  try {
+    return [c.id, await loadCampaign(c.id)];
+  } catch (err) {
+    return [c.id, { missing: err.code === "CampaignNotFound", failed: true }];
+  }
+}
+
+const myCampaigns = () => savedCampaigns().filter((c) => c.vault === DEPLOYED.vaultAddress);
 
 const campaignIdFrom = (receipt) => {
   for (const entry of receipt.logs) {
@@ -108,16 +118,15 @@ export default function CampaignStudio({ guardianKeys, setGuardianKeys, wallet, 
   const [openId, setOpenId] = useState("");
   const [status, setStatus] = useState(null);
   const [step, setStep] = useState("");
-  const [refund, setRefund] = useState({});
+  const [rowStatus, setRowStatus] = useState({});
 
   // The campaign on show: one that exists onchain, or null while drafting a new one.
   const active = mineList.find((c) => c.id === openId) || null;
   const isPrivate = active ? active.mode === "private-merkle" : mode === "private-merkle";
-  const draftRoster = useMemo(() => parseAndAuditRoster(rosterCsv, 1, 1), [rosterCsv]);
-  const liveRoster = useMemo(
-    () => (active?.csv ? parseAndAuditRoster(active.csv, active.id, active.round, active.salt) : null),
-    [active]
-  );
+  // Checking a long list for look-alike names takes a moment, so it runs behind the typing.
+  const settledCsv = useDeferredValue(rosterCsv);
+  const draftRoster = useMemo(() => parseAndAuditRoster(settledCsv, 1, 1), [settledCsv]);
+  const liveRoster = useMemo(() => (active?.csv ? rosterOf(active) : null), [active]);
   const roster = liveRoster || draftRoster;
 
   const origin = window.location.origin;
@@ -130,34 +139,34 @@ export default function CampaignStudio({ guardianKeys, setGuardianKeys, wallet, 
   const linksWork = !LIVE || Boolean(active);
   const dropHash = useMemo(() => keccak256(toUtf8Bytes(shareLink)), [shareLink]);
 
-  const vouchers = isPrivate ? draftRoster.totalCount : Number(count);
-  const total = Number(voucherAmount) * vouchers;
-  const shopList = shops.split(/[\s,;]+/).filter(Boolean);
-  const shopsOk = shopList.every((s) => isAddress(s));
-  const tokenOk = asset !== "CUSTOM" || isAddress(tokenAddress.trim());
-  const assetAddress =
-    asset === "OKB" ? ZeroAddress : asset === "CUSTOM" ? (isAddress(tokenAddress.trim()) ? tokenAddress.trim() : "") : TOKENS[asset];
+  const shopList = shops.split(/[\s,;]+/).filter(Boolean).map(payable);
+  const shopsOk = shopList.every(Boolean);
+  const customToken = payable(tokenAddress);
+  const tokenOk = asset !== "CUSTOM" || Boolean(customToken);
+  const assetAddress = asset === "OKB" ? ZeroAddress : asset === "CUSTOM" ? customToken : TOKENS[asset];
   const isToken = Boolean(assetAddress) && assetAddress !== ZeroAddress;
   const token = useLive(
     async () => (isToken && !active ? loadToken(assetAddress, wallet?.address) : null),
     [assetAddress, wallet?.address, Boolean(active)]
   );
   const tokenInfo = isToken && token.data?.asset === assetAddress ? token.data : null;
-  const funding = tokenInfo ? unitsOrZero(voucherAmount, tokenInfo.decimals) * BigInt(Number.isInteger(vouchers) ? vouchers : 0) : 0n;
+  const decimals = tokenInfo?.decimals ?? (asset === "USDT" || asset === "USDG" ? 6 : 18);
+  const countOk = isPrivate || (/^\d{1,5}$/.test(count.trim()) && Number(count) > 0);
+  const vouchers = isPrivate ? draftRoster.totalCount : countOk ? Number(count) : 0;
+  const each = parseAmount(voucherAmount, decimals) ?? 0n;
+  const funding = each * BigInt(vouchers);
+  const poolText = amountText(funding, decimals, 18);
   const tooLittle = tokenInfo?.balance !== undefined && tokenInfo.balance < funding;
   const tokenReady = !LIVE || !isToken || (Boolean(tokenInfo) && !tooLittle);
   const isAntiDump = asset === "CUSTOM" && merchantPolicy === "allowlist";
-  const countOk = isPrivate || (/^\d{1,5}$/.test(count.trim()) && Number(count) > 0);
   const daysOk = /^\d{1,3}$/.test(days.trim()) && Number(days) > 0;
-  const draftOk = Number(voucherAmount) > 0 && vouchers > 0 && shopsOk && tokenOk && countOk && daysOk && tokenReady && title.trim();
+  const draftOk = each > 0n && vouchers > 0 && shopsOk && tokenOk && countOk && daysOk && tokenReady && title.trim();
 
   const symbol = active?.symbol || (asset === "CUSTOM" ? tokenInfo?.symbol || t("tokens") : asset);
   const shownAmount = active?.amount || voucherAmount;
 
-  const states = useLive(
-    async () => Object.fromEntries(await Promise.all(mineList.map(async (c) => [c.id, await loadCampaign(c.id)]))),
-    [mineList]
-  );
+  const states = useLive(async () => Object.fromEntries(await Promise.all(mineList.map(campaignState))), [mineList]);
+  const openMerchants = active ? states.data?.[active.id]?.openMerchants : merchantPolicy === "open";
 
   useEffect(() => {
     if (!isPrivate || !linksWork) return undefined;
@@ -207,30 +216,87 @@ export default function CampaignStudio({ guardianKeys, setGuardianKeys, wallet, 
     setKeysSaved(true);
   }
 
+  /** Saves a campaign and shows it, even if the browser refuses to keep it. */
+  function keep(entry) {
+    saveCampaign(entry);
+    setMineList((prev) => [entry, ...prev.filter((c) => c.id !== entry.id)]);
+  }
+
+  function drop(entry) {
+    forgetCampaign(entry);
+    setMineList((prev) => prev.filter((c) => c.id !== entry.id));
+  }
+
+  /**
+   * Records the number a campaign really got. Someone else's campaign can take the expected one
+   * first, and then private codes made for it don't work until the list is published again.
+   */
+  function adopt({ pending, ...entry }, receipt) {
+    const id = String(campaignIdFrom(receipt));
+    if (id !== entry.id) drop(entry);
+    const real = { ...entry, id, needsList: id !== entry.id && entry.mode === "private-merkle" };
+    keep(real);
+    return real;
+  }
+
+  // If the page closed while a launch was still waiting, find out how it ended.
+  useEffect(() => {
+    if (!LIVE) return;
+    for (const entry of myCampaigns().filter((c) => c.pending)) {
+      rpc()
+        .getTransactionReceipt(entry.pending)
+        .then((receipt) => receipt && (receipt.status === 1 ? adopt(entry, receipt) : drop(entry)))
+        .catch(() => {});
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /** Publishes a campaign's recipient list again, under the number it ended up with. */
+  async function publishList(entry, onHash) {
+    const { round, guardianNonce } = await loadCampaign(entry.id);
+    const fixed = { ...entry, round: round + 1, needsList: false };
+    const { merkleRoot } = rosterOf(fixed);
+    const digest = computeGuardianDigest({
+      vaultAddress: DEPLOYED.vaultAddress,
+      campaignId: entry.id,
+      nonce: guardianNonce,
+      actionHash: solidityPackedKeccak256(["string", "bytes32"], ["ADVANCE_ROUND", merkleRoot]),
+    });
+    await send({
+      contract: "vault",
+      call: "guardianAdvanceRound",
+      args: [entry.id, merkleRoot, await signPair(guardianKeys.ml, [0, 1], digest, signMLDSA65)],
+      wallet,
+      onHash,
+    });
+    keep(fixed);
+  }
+
   async function handleLaunch() {
     setStatus(null);
     setStep(t("Preparing the campaign"));
     let hash = "";
+    let entry = null;
     const onHash = (h) => setStatus({ hash: (hash = h) });
     try {
       // Read once more: the balance may have changed since the form was filled in.
       const token = isToken ? await loadToken(assetAddress, wallet.address) : await assetInfo(assetAddress);
       const each = parseAmount(voucherAmount, token.decimals);
       if (!each) throw new Error(t("Enter an amount above 0."));
-      const funding = each * BigInt(vouchers);
-      if (isToken && token.balance < funding) throw new Error(t("Your wallet doesn't have enough {token}.", { token: token.symbol }));
 
       // Recipient codes depend on the campaign number, so this works from the next one.
       const expectedId = await read.vault.nextCampaignId();
       const salt = hexlify(randomBytes(16));
       const list = isPrivate ? parseAndAuditRoster(rosterCsv, expectedId, 1, salt) : null;
+      const funding = each * BigInt(list ? list.totalCount : vouchers);
+      if (isToken && token.balance < funding) throw new Error(t("Your wallet doesn't have enough {token}.", { token: token.symbol }));
 
       if (assetAddress !== ZeroAddress) {
         setStep(t("Approve the payment in your wallet"));
         await approveToken(assetAddress, funding, wallet);
       }
       setStep(t("Confirm in your wallet"));
-      const entry = {
+      entry = {
         id: String(expectedId),
         vault: DEPLOYED.vaultAddress,
         mode,
@@ -241,6 +307,8 @@ export default function CampaignStudio({ guardianKeys, setGuardianKeys, wallet, 
         code: isPrivate ? "" : accessCode.trim(),
         csv: isPrivate ? rosterCsv : "",
         salt,
+        format: ROSTER_FORMAT,
+        at: Date.now(),
       };
       const { receipt } = await send({
         contract: "vault",
@@ -266,62 +334,55 @@ export default function CampaignStudio({ guardianKeys, setGuardianKeys, wallet, 
           onHash(h);
           setStep(t("Waiting for X Layer"));
           // Saved now, so the private codes survive if the page closes before the block does.
-          saveCampaign(entry);
+          saveCampaign({ ...entry, pending: h });
         },
       });
 
-      const realId = campaignIdFrom(receipt);
-      if (realId !== expectedId) {
-        entry.id = String(realId);
-        saveCampaign(entry);
-        if (isPrivate) {
-          // Someone else's campaign took the number. Publish the list again under the right one.
-          setStep(t("Confirm once more to publish the recipient list"));
-          const fixed = parseAndAuditRoster(rosterCsv, realId, 2, salt);
-          const digest = computeGuardianDigest({
-            vaultAddress: DEPLOYED.vaultAddress,
-            campaignId: realId,
-            nonce: 0,
-            actionHash: solidityPackedKeccak256(["string", "bytes32"], ["ADVANCE_ROUND", fixed.merkleRoot]),
-          });
-          await send({
-            contract: "vault",
-            call: "guardianAdvanceRound",
-            args: [realId, fixed.merkleRoot, await signPair(guardianKeys.ml, [0, 1], digest, signMLDSA65)],
-            wallet,
-            onHash,
-          });
-          entry.round = 2;
-          saveCampaign(entry);
-        }
-      }
-      setMineList(myCampaigns());
+      entry = adopt(entry, receipt);
       setOpenId(entry.id);
       setStatus({ hash, done: t("Campaign {number} is live", { number: entry.id }) });
+      if (entry.needsList) {
+        setStep(t("Confirm once more to publish the recipient list"));
+        await handlePublish(entry);
+      }
     } catch (err) {
+      // A transaction that failed made no campaign. Any other error may still turn into one.
+      if (entry && err.code === "REVERTED") drop(entry);
       setStatus({ hash, error: friendlyError(err) });
     } finally {
       setStep("");
     }
   }
 
-  async function handleRefund(id) {
-    setRefund((prev) => ({ ...prev, [id]: { busy: true } }));
+  /** Runs something for one campaign in the list and shows how it went beside it. */
+  async function forRow(id, done, work) {
     let hash = "";
-    const update = (value) => setRefund((prev) => ({ ...prev, [id]: value }));
+    const update = (value) => setRowStatus((prev) => ({ ...prev, [id]: value }));
+    update({ busy: true });
     try {
-      await send({
-        contract: "vault",
-        call: "refundExpired",
-        args: [id],
-        wallet,
-        onHash: (h) => update({ busy: true, hash: (hash = h) }),
-      });
-      update({ hash, done: t("Unclaimed money returned to the sponsors") });
+      await work((h) => update({ busy: true, hash: (hash = h) }));
+      update({ hash, done });
       states.reload();
     } catch (err) {
       update({ hash, error: friendlyError(err) });
     }
+  }
+
+  const handlePublish = (entry) =>
+    forRow(entry.id, t("The recipient list is published"), (onHash) => {
+      if (!guardianKeys) throw new Error(t("Open this campaign's key file on the Guardians page first."));
+      return publishList(entry, onHash);
+    });
+
+  const handleRefund = (id) =>
+    forRow(id, t("Unclaimed money returned to the sponsors"), (onHash) =>
+      send({ contract: "vault", call: "refundExpired", args: [id], wallet, onHash })
+    );
+
+  /** Every private link in one file, for sending out with a mail merge. */
+  function handleSaveLinks() {
+    const rows = roster.recipients.map((r) => [r.name, r.refId, r.contact, linkFor(r.secret, r.proof)]);
+    download(toCsv([["name", "id", "contact", "link"], ...rows]), "text/csv;charset=utf-8", `sigilpay-campaign-${active?.id ?? "demo"}-links.csv`);
   }
 
   const telegramShareUrl = `https://t.me/share/url?url=${encodeURIComponent(shareLink)}&text=${encodeURIComponent(
@@ -337,6 +398,8 @@ export default function CampaignStudio({ guardianKeys, setGuardianKeys, wallet, 
 
   function stateTag(c) {
     if (!c) return <Tag>{t("Loading")}</Tag>;
+    if (c.missing) return <Tag tone="amber">{t("Not on X Layer")}</Tag>;
+    if (c.failed) return <Tag>{t("Couldn't load")}</Tag>;
     if (c.refunded) return <Tag>{t("Closed")}</Tag>;
     if (c.frozen) return <Tag tone="blue">{t("Frozen")}</Tag>;
     if (c.expiresAt <= Date.now() / 1000) return <Tag tone="amber">{t("Ended")}</Tag>;
@@ -382,9 +445,10 @@ export default function CampaignStudio({ guardianKeys, setGuardianKeys, wallet, 
           </SectionHead>
           <ul className="mine">
             {mineList.map((c) => {
-              const state = states.data?.[c.id];
+              const answer = states.data?.[c.id];
+              const state = answer?.failed ? null : answer;
               const over = state && state.expiresAt <= Date.now() / 1000;
-              const pending = refund[c.id];
+              const pending = rowStatus[c.id];
               return (
                 <li key={c.id} className={c.id === openId ? "is-open" : ""}>
                   <div>
@@ -397,10 +461,23 @@ export default function CampaignStudio({ guardianKeys, setGuardianKeys, wallet, 
                           left: state.vouchersLeft,
                         })} · ${dateText(state.expiresAt)}`}
                     </p>
-                    <TxNotice status={pending} failTitle={t("The refund didn't go through")} />
+                    {c.needsList && !pending?.busy && (
+                      <p>{t("The codes don't work yet. Two guardian keys have to publish the recipient list.")}</p>
+                    )}
+                    <TxNotice status={pending} failTitle={t("That didn't go through")} />
                   </div>
-                  {stateTag(state)}
+                  {stateTag(answer)}
                   <div className="actions">
+                    {answer?.missing && !(c.pending && Date.now() - c.at < 3600_000) && (
+                      <Button small onClick={() => drop(c)}>
+                        {t("Remove")}
+                      </Button>
+                    )}
+                    {c.needsList && (
+                      <Button small busy={pending?.busy} onClick={() => (wallet ? handlePublish(c) : onConnectWallet())}>
+                        {wallet ? t("Publish the list") : t("Connect a wallet")}
+                      </Button>
+                    )}
                     {over && !state.refunded && state.unclaimedBalance > 0n && (
                       <Button small busy={pending?.busy} onClick={() => (wallet ? handleRefund(c.id) : onConnectWallet())}>
                         {wallet ? t("Return unclaimed money") : t("Connect to refund")}
@@ -459,7 +536,7 @@ export default function CampaignStudio({ guardianKeys, setGuardianKeys, wallet, 
                     <option value="CUSTOM">{t("Another ERC-20 token")}</option>
                   </select>
                 </Field>
-                <Field label={t("Each voucher")} error={Number(voucherAmount) > 0 ? "" : t("Enter an amount above 0.")}>
+                <Field label={t("Each voucher")} error={each > 0n ? "" : t("Enter an amount above 0.")}>
                   <input className="input" inputMode="decimal" value={voucherAmount} onChange={(e) => setVoucherAmount(e.target.value)} />
                 </Field>
               </div>
@@ -572,12 +649,12 @@ export default function CampaignStudio({ guardianKeys, setGuardianKeys, wallet, 
                 <dl className="totals">
                   <div>
                     <dt>{isPrivate ? t("Recipients") : t("Vouchers")}</dt>
-                    <dd>{Number.isFinite(vouchers) ? vouchers : 0}</dd>
+                    <dd>{vouchers}</dd>
                   </div>
                   <div>
                     <dt>{t("Pool needed")}</dt>
                     <dd>
-                      {Number.isFinite(total) ? Number(total.toFixed(6)) : 0} {symbol}
+                      {poolText} {symbol}
                     </dd>
                   </div>
                 </dl>
@@ -652,7 +729,7 @@ export default function CampaignStudio({ guardianKeys, setGuardianKeys, wallet, 
                 value={shownAmount || "0"}
                 unit={symbol}
                 rows={[
-                  [t("Spend at"), merchantPolicy === "allowlist" && !active ? t("Approved shops") : t("Any shop")],
+                  [t("Spend at"), openMerchants === undefined ? "…" : openMerchants ? t("Any shop") : t("Approved shops")],
                   [t("Limit"), t("One for each key")],
                 ]}
                 hash={dropHash}
@@ -683,14 +760,19 @@ export default function CampaignStudio({ guardianKeys, setGuardianKeys, wallet, 
         </div>
       )}
 
-      {isPrivate && linksWork && roster.recipients.length > 0 && (
+      {isPrivate && linksWork && !active?.needsList && roster.recipients.length > 0 && (
         <section className="section print-area">
           <SectionHead
             title={t("Voucher cards")}
             action={
-              <Button small icon={Printer} onClick={() => window.print()}>
-                {t("Print all {count}", { count: roster.totalCount })}
-              </Button>
+              <div className="actions">
+                <Button small icon={Printer} onClick={() => window.print()}>
+                  {t("Print all {count}", { count: roster.totalCount })}
+                </Button>
+                <Button small icon={Download} onClick={handleSaveLinks}>
+                  {t("Save all links")}
+                </Button>
+              </div>
             }
           >
             {t("Print a card or copy a private link for each person. Names never go onchain.")}
@@ -769,10 +851,13 @@ export default function CampaignStudio({ guardianKeys, setGuardianKeys, wallet, 
         <section className="section panel">
           <SectionHead title={t("Fund and launch")}>
             {t("Your wallet puts {amount} {token} into the pool. Unclaimed money comes back after the campaign ends.", {
-              amount: Number.isFinite(total) ? Number(total.toFixed(6)) : 0,
+              amount: poolText,
               token: symbol,
             })}
           </SectionHead>
+          <p className="care-note">
+            {t("These contracts haven't had an outside audit. Only put in what you can afford to lose.")}
+          </p>
           <div className="actions">
             {wallet ? (
               <Button
@@ -801,7 +886,9 @@ export default function CampaignStudio({ guardianKeys, setGuardianKeys, wallet, 
       {active && status?.done && (
         <section className="section">
           <TxNotice status={status} />
-          {isPrivate && <Notice title={t("Print or copy the cards above. The codes are only in this browser.")} />}
+          {isPrivate && !active.needsList && (
+            <Notice title={t("Print the cards above or save the links. The codes are only in this browser.")} />
+          )}
         </section>
       )}
     </div>

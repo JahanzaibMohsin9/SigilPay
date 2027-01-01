@@ -20,7 +20,7 @@ import {
   computeCommercialFeeSplit,
   computeProRataRefunds,
 } from "../src/lib/merkle.js";
-import { exportIdentityBackup, importIdentityBackup } from "../src/lib/pq.js";
+import { exportIdentityBackup, readIdentityBackup } from "../src/lib/pq.js";
 import { buildSigilPassSvg, parseClaimUrlParams } from "../src/lib/sbtSvg.js";
 import { computeRedeemDigest } from "../src/lib/contracts.js";
 
@@ -110,7 +110,7 @@ test("Commercial 0.50% fee split and dust-free pro-rata sponsor refunds add up t
 test("ML-DSA-65 backup export/import preserves exact key fingerprint", () => {
   const original = generateMLDSA65();
   const json = exportIdentityBackup(original);
-  const restored = importIdentityBackup(json);
+  const restored = readIdentityBackup(json);
   assert.equal(restored.fingerprint, original.fingerprint);
   assert.equal(restored.publicKey.length, PQ_CONSTANTS.ML_DSA_65_PK_LEN);
 });

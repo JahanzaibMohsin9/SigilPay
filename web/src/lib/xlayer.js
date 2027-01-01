@@ -65,12 +65,19 @@ export function addressExplorerLink(address) {
 }
 
 export async function rpcCall(method, params = [], rpcUrl = XLAYER_MAINNET.rpcUrl) {
-  const res = await fetch(rpcUrl, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: Date.now(), method, params }),
-  });
-  const json = await res.json();
+  let json;
+  try {
+    const res = await fetch(rpcUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      signal: AbortSignal.timeout(15_000),
+    });
+    // A busy node may answer with a web page instead of JSON.
+    json = await res.json();
+  } catch {
+    throw new Error(t("Couldn't reach X Layer. Check your connection and try again."));
+  }
   if (json.error) {
     throw new Error(json.error.message || `RPC error on ${method}`);
   }

@@ -19,8 +19,9 @@ interface IERC5192 {
  *  - Mintable either automatically by SigilVault upon a user's first PQ voucher claim,
  *    or directly via `mintWithProof` (gasless or self-submitted) after proving live
  *    ML-DSA-65 key control against X Layer's precompile `0x786c61796572...0100`.
- *  - `linkWallet` re-binds a pass to a new address on the key holder's signature. That is the
- *    only way a pass changes address: ERC-721 transfers and approvals always revert.
+ *  - `linkWallet` re-binds a pass to a new address on the key holder's signature. An address can
+ *    also send back a pass it didn't ask for with `returnPass`. Nothing else changes a pass's
+ *    address: ERC-721 transfers and approvals always revert.
  *  - `setRecoveryKey` + `rotateKeyWithSLHDSA` replace a lost or stolen ML-DSA-65 key using an
  *    SLH-DSA-SHA2-128s paper backup, checked by precompile `0x786c61796572...0101`. Rotation
  *    moves the pass only. Vouchers in SigilVault stay with the key that claimed them.
@@ -57,6 +58,8 @@ contract SigilPassSBT is IERC5192 {
     mapping(uint256 => bytes32) public recoveryHashOf;
     /// @notice Keys that were rotated out. They can never hold a pass again.
     mapping(bytes32 => bool) public retiredKey;
+    /// @notice Addresses that sent back a pass. From then on only they can put one on themselves.
+    mapping(address => bool) public selfLinkOnly;
 
     event Transfer(address indexed from, address indexed to, uint256 indexed tokenId);
     event VaultLinked(address indexed vault);
@@ -65,6 +68,7 @@ contract SigilPassSBT is IERC5192 {
     event PassTierUpgraded(uint256 indexed tokenId, Tier newTier);
     event WalletLinked(uint256 indexed tokenId, address indexed previousOwner, address indexed newOwner);
     event RecoveryKeySet(uint256 indexed tokenId, bytes32 indexed slhDsaRecoveryHash);
+    event PassReturned(uint256 indexed tokenId, address indexed previousOwner, address indexed parkedAt);
     event PassKeyRotated(uint256 indexed tokenId, bytes32 indexed oldKeyHash, bytes32 indexed newKeyHash);
 
     error SoulboundTransferBlocked();
@@ -81,6 +85,7 @@ contract SigilPassSBT is IERC5192 {
     error WrongRecoveryKey();
     error InvalidSLHDSAProof();
     error KeyRetired();
+    error SelfLinkOnly();
 
     constructor() {
         deployer = msg.sender;
@@ -199,6 +204,8 @@ contract SigilPassSBT is IERC5192 {
         }
         // A retired key can still claim vouchers, it just doesn't earn a pass.
         if (retiredKey[mlDsaKeyHash]) return 0;
+        // The claim still goes through. The holder can mint the pass from their own wallet.
+        if (selfLinkOnly[recipient]) return 0;
         tokenId = _mint(recipient, mlDsaKeyHash, tier);
         // The vault records the claim itself right after this, so it isn't counted twice.
         passData[tokenId].verifiedTxCount = 0;
@@ -217,6 +224,7 @@ contract SigilPassSBT is IERC5192 {
         if (tokenOfOwner[recipient] != 0) revert AlreadyHasPass();
         if (tokenOfKeyHash[keyHash] != 0) revert KeyAlreadyBound();
         if (retiredKey[keyHash]) revert KeyRetired();
+        if (selfLinkOnly[recipient] && msg.sender != recipient) revert SelfLinkOnly();
 
         tokenId = ++totalSupply;
         _ownerOf[tokenId] = recipient;
@@ -260,18 +268,38 @@ contract SigilPassSBT is IERC5192 {
         if (newOwner == address(0)) revert ZeroAddress();
         tokenId = _passOfKey(mlDsaPubKey);
         if (tokenOfOwner[newOwner] != 0) revert AlreadyHasPass();
+        if (selfLinkOnly[newOwner] && msg.sender != newOwner) revert SelfLinkOnly();
 
         bytes32 digest = linkWalletDigest(tokenId, newOwner, passNonce[tokenId]);
         if (!XLayerPQ.verifyMLDSA65(mlDsaPubKey, mlDsaSig, digest)) revert InvalidMLDSAProof();
 
         passNonce[tokenId]++;
-        address previousOwner = _ownerOf[tokenId];
+        address previousOwner = _move(tokenId, newOwner);
+        emit WalletLinked(tokenId, previousOwner, newOwner);
+    }
+
+    /// @notice Sends back a pass that someone else put on the caller's address. Without this, a
+    ///         stranger's pass would stop the caller from ever holding their own.
+    /// @dev The pass still belongs to its ML-DSA-65 key, which can link it somewhere else, so a
+    ///      stolen wallet can't destroy one. It waits at an address made from its number.
+    function returnPass() external returns (uint256 tokenId) {
+        tokenId = tokenOfOwner[msg.sender];
+        if (tokenId == 0) revert TokenDoesNotExist();
+        address parkedAt;
+        for (uint256 salt = 0; parkedAt == address(0) || tokenOfOwner[parkedAt] != 0; salt++) {
+            parkedAt = address(uint160(uint256(keccak256(abi.encodePacked("SIGILPASS_PARKED_V1", tokenId, salt)))));
+        }
+        selfLinkOnly[msg.sender] = true;
+        _move(tokenId, parkedAt);
+        emit PassReturned(tokenId, msg.sender, parkedAt);
+    }
+
+    function _move(uint256 tokenId, address newOwner) private returns (address previousOwner) {
+        previousOwner = _ownerOf[tokenId];
         delete tokenOfOwner[previousOwner];
         _ownerOf[tokenId] = newOwner;
         tokenOfOwner[newOwner] = tokenId;
-
         emit Transfer(previousOwner, newOwner, tokenId);
-        emit WalletLinked(tokenId, previousOwner, newOwner);
     }
 
     // ---- Personal Recovery (SLH-DSA-SHA2-128s via `...0101`) ----

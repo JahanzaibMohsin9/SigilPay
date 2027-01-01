@@ -73,6 +73,7 @@ The figures to watch are vouchers spent out of vouchers claimed, and how many pa
 
 ## What still has to happen
 
+- A new deployment with the fixes for the [known issues](ARCHITECTURE.md#7-known-issues-in-the-deployed-contracts). Until then the live vault should only hold small amounts.
 - An independent audit before the vault holds significant funds. There hasn't been one.
 - Legal advice on vouchers and stablecoin payments in each market.
 - Shared rate limits for the relayer. Each server counts its own today, so the relayer is kept on a small balance.

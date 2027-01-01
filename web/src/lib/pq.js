@@ -1,6 +1,7 @@
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa.js";
 import { slh_dsa_sha2_128s } from "@noble/post-quantum/slh-dsa.js";
-import { keccak256, hexlify, getBytes, concat } from "ethers";
+import { keccak256, hexlify, getBytes, concat, toUtf8Bytes } from "ethers";
+import { storage } from "./storage.js";
 
 export const PQ_CONSTANTS = {
   ML_DSA_65_PK_LEN: 1952,
@@ -9,7 +10,7 @@ export const PQ_CONSTANTS = {
   SLH_DSA_SIG_LEN: 7856,
 };
 
-const STORAGE_KEY = "sigilpay.pq.identity.v1";
+export const IDENTITY_KEY = "sigilpay.pq.identity.v1";
 
 export function keyFingerprint(publicKeyBytes) {
   return keccak256(publicKeyBytes);
@@ -81,60 +82,47 @@ export function encodeSLHDSACalldata(publicKeyBytes, digestHexOrBytes, signature
   return concat([publicKeyBytes, msg, signatureBytes]);
 }
 
+/** Rebuilds a key pair from saved hex. Throws if the two halves don't belong together. */
+function reviveIdentity({ publicKeyHex, secretKeyHex, createdAt }) {
+  const publicKey = getBytes(publicKeyHex);
+  const secretKey = getBytes(secretKeyHex);
+  const probe = getBytes(keccak256(toUtf8Bytes("SigilPay::KeyPairCheck")));
+  if (publicKey.length !== PQ_CONSTANTS.ML_DSA_65_PK_LEN) throw new Error("Wrong ML-DSA-65 public key length.");
+  if (!ml_dsa65.verify(ml_dsa65.sign(probe, secretKey), probe, publicKey)) throw new Error("The two keys don't match.");
+  return {
+    scheme: "ML-DSA-65",
+    standard: "NIST FIPS 204",
+    publicKey,
+    secretKey,
+    publicKeyHex,
+    secretKeyHex,
+    fingerprint: keyFingerprint(publicKey),
+    createdAt: createdAt || Date.now(),
+  };
+}
+
+const packIdentity = ({ publicKeyHex, secretKeyHex, createdAt }) => JSON.stringify({ publicKeyHex, secretKeyHex, createdAt });
+
+/** Makes a key this browser's own. `kept` is false if the browser refused to store it. */
+export function storeIdentity(identity) {
+  return { ...identity, kept: storage.set(IDENTITY_KEY, packIdentity(identity)) };
+}
+
 export function loadOrCreateBrowserIdentity() {
-  if (typeof localStorage !== "undefined") {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      try {
-        const parsed = JSON.parse(raw);
-        if (parsed.publicKeyHex && parsed.secretKeyHex) {
-          const publicKey = getBytes(parsed.publicKeyHex);
-          const secretKey = getBytes(parsed.secretKeyHex);
-          return {
-            scheme: "ML-DSA-65",
-            standard: "NIST FIPS 204",
-            publicKey,
-            secretKey,
-            publicKeyHex: parsed.publicKeyHex,
-            secretKeyHex: parsed.secretKeyHex,
-            fingerprint: keyFingerprint(publicKey),
-            createdAt: parsed.createdAt || Date.now(),
-          };
-        }
-      } catch {
-        // Fall through and regenerate
-      }
+  const raw = storage.get(IDENTITY_KEY);
+  if (raw) {
+    try {
+      return { ...reviveIdentity(JSON.parse(raw)), kept: true };
+    } catch {
+      // Unreadable, but it may still be worth something to someone who can repair it.
+      storage.set(`${IDENTITY_KEY}.damaged`, raw);
     }
   }
-  const fresh = generateMLDSA65();
-  const createdAt = Date.now();
-  if (typeof localStorage !== "undefined") {
-    localStorage.setItem(
-      STORAGE_KEY,
-      JSON.stringify({
-        publicKeyHex: fresh.publicKeyHex,
-        secretKeyHex: fresh.secretKeyHex,
-        createdAt,
-      })
-    );
-  }
-  return { ...fresh, createdAt };
+  return rotateBrowserIdentity();
 }
 
 export function rotateBrowserIdentity() {
-  const fresh = generateMLDSA65();
-  const createdAt = Date.now();
-  if (typeof localStorage !== "undefined") {
-    localStorage.setItem(
-      STORAGE_KEY,
-      JSON.stringify({
-        publicKeyHex: fresh.publicKeyHex,
-        secretKeyHex: fresh.secretKeyHex,
-        createdAt,
-      })
-    );
-  }
-  return { ...fresh, createdAt };
+  return storeIdentity({ ...generateMLDSA65(), createdAt: Date.now() });
 }
 
 const PENDING_KEY = "sigilpay.pq.pending.v1";
@@ -148,27 +136,13 @@ export function createPendingIdentity() {
   const earlier = readPending();
   if (earlier) return earlier;
   const fresh = { ...generateMLDSA65(), createdAt: Date.now() };
-  localStorage.setItem(
-    PENDING_KEY,
-    JSON.stringify({ publicKeyHex: fresh.publicKeyHex, secretKeyHex: fresh.secretKeyHex, createdAt: fresh.createdAt })
-  );
+  storage.set(PENDING_KEY, packIdentity(fresh));
   return fresh;
 }
 
 function readPending() {
   try {
-    const { publicKeyHex, secretKeyHex, createdAt } = JSON.parse(localStorage.getItem(PENDING_KEY));
-    const publicKey = getBytes(publicKeyHex);
-    return {
-      scheme: "ML-DSA-65",
-      standard: "NIST FIPS 204",
-      publicKey,
-      secretKey: getBytes(secretKeyHex),
-      publicKeyHex,
-      secretKeyHex,
-      fingerprint: keyFingerprint(publicKey),
-      createdAt,
-    };
+    return reviveIdentity(JSON.parse(storage.get(PENDING_KEY)));
   } catch {
     return null;
   }
@@ -176,11 +150,12 @@ function readPending() {
 
 export const pendingFingerprint = () => readPending()?.fingerprint || "";
 
-export function commitPendingIdentity() {
-  const raw = localStorage.getItem(PENDING_KEY);
-  if (raw) localStorage.setItem(STORAGE_KEY, raw);
-  localStorage.removeItem(PENDING_KEY);
-  return loadOrCreateBrowserIdentity();
+/** Switches this browser to the replacement key. `fresh` covers a browser that couldn't store it. */
+export function commitPendingIdentity(fresh = readPending()) {
+  if (!fresh) return loadOrCreateBrowserIdentity();
+  const identity = storeIdentity(fresh);
+  storage.remove(PENDING_KEY);
+  return identity;
 }
 
 export function exportIdentityBackup(identity) {
@@ -200,36 +175,8 @@ export function exportIdentityBackup(identity) {
   );
 }
 
-export function importIdentityBackup(jsonText) {
-  const parsed = JSON.parse(jsonText);
-  if (!parsed?.publicKeyHex || !parsed?.secretKeyHex) {
-    throw new Error("Invalid SigilPay backup file: missing publicKeyHex or secretKeyHex.");
-  }
-  const publicKey = getBytes(parsed.publicKeyHex);
-  const secretKey = getBytes(parsed.secretKeyHex);
-  if (publicKey.length !== PQ_CONSTANTS.ML_DSA_65_PK_LEN) {
-    throw new Error(`Invalid ML-DSA-65 public key length: expected 1952 bytes, got ${publicKey.length}.`);
-  }
-  const fingerprint = keyFingerprint(publicKey);
-  const createdAt = Date.now();
-  if (typeof localStorage !== "undefined") {
-    localStorage.setItem(
-      STORAGE_KEY,
-      JSON.stringify({
-        publicKeyHex: parsed.publicKeyHex,
-        secretKeyHex: parsed.secretKeyHex,
-        createdAt,
-      })
-    );
-  }
-  return {
-    scheme: "ML-DSA-65",
-    standard: "NIST FIPS 204",
-    publicKey,
-    secretKey,
-    publicKeyHex: parsed.publicKeyHex,
-    secretKeyHex: parsed.secretKeyHex,
-    fingerprint,
-    createdAt,
-  };
+/** Reads a key file and checks that it works, without changing the key this browser uses. */
+export function readIdentityBackup(jsonText) {
+  const { publicKeyHex, secretKeyHex } = JSON.parse(jsonText) || {};
+  return reviveIdentity({ publicKeyHex, secretKeyHex, createdAt: Date.now() });
 }

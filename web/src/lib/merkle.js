@@ -68,27 +68,81 @@ export function verifyMerkleProof(proof, root, leaf) {
   return computed.toLowerCase() === root.toLowerCase();
 }
 
-function normalizeName(s) {
-  return String(s || "")
+/** Lower case letters and digits of any alphabet, with accents dropped: "José" becomes "jose". */
+const normalizeName = (s) =>
+  String(s || "")
+    .normalize("NFKD")
     .toLowerCase()
-    .replace(/[^a-z0-9]/g, "");
+    .replace(/[^\p{L}\p{N}]/gu, "");
+
+/** One bit for each letter a name uses, sharing 32 bits between all letters. */
+const lettersIn = (name) => {
+  let bits = 0;
+  for (let i = 0; i < name.length; i++) bits |= 1 << (name.charCodeAt(i) & 31);
+  return bits;
+};
+
+/** One edit adds at most one letter and removes one, so two edits change four bits at most. */
+function farApart(a, b) {
+  let diff = a ^ b;
+  for (let n = 0; n < 4 && diff; n++) diff &= diff - 1;
+  return diff !== 0;
 }
 
-function levenshtein(a, b) {
-  if (a === b) return 0;
-  if (!a.length) return b.length;
-  if (!b.length) return a.length;
-  const dp = Array.from({ length: a.length + 1 }, () => new Array(b.length + 1).fill(0));
-  for (let i = 0; i <= a.length; i++) dp[i][0] = i;
-  for (let j = 0; j <= b.length; j++) dp[0][j] = j;
+/** True if at most two letters differ. Gives up early, because a list compares every pair of names. */
+function almostSame(a, b) {
+  if (Math.abs(a.length - b.length) > 2) return false;
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
   for (let i = 1; i <= a.length; i++) {
+    const row = [i];
+    let best = i;
     for (let j = 1; j <= b.length; j++) {
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
-      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+      row[j] = Math.min(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      if (row[j] < best) best = row[j];
     }
+    if (best > 2) return false;
+    prev = row;
   }
-  return dp[a.length][b.length];
+  return prev[b.length] <= 2;
 }
+
+/** Splits one line at commas, tabs or semicolons, leaving "quoted, parts" whole. */
+function splitRow(line) {
+  const parts = [""];
+  let quoted = false;
+  for (let i = 0; i < line.length; i++) {
+    const char = line[i];
+    if (quoted) {
+      if (char !== '"') parts[parts.length - 1] += char;
+      else if (line[i + 1] === '"') parts[parts.length - 1] += line[i++];
+      else quoted = false;
+    } else if (char === '"' && !parts.at(-1).trim()) {
+      parts[parts.length - 1] = "";
+      quoted = true;
+    } else if (/[,\t;]/.test(char)) parts.push("");
+    else parts[parts.length - 1] += char;
+  }
+  return parts.map((s) => s.trim());
+}
+
+/**
+ * How rows are read. Claim codes depend on it, so a campaign keeps the format it was made with:
+ * changing format 1 or 2 would change the codes of campaigns that are already out there.
+ */
+export const ROSTER_FORMAT = 2;
+const FORMATS = {
+  1: {
+    split: (line) => line.split(/[,\t;]/).map((s) => s.trim()),
+    isHeader: ([a, b = ""]) => /name|handle|recipient/i.test(a) && /id|code|wallet|contact/i.test(b),
+  },
+  2: {
+    split: splitRow,
+    // Whole words only, or someone called Handley with the ID "ID-1" would be taken for a heading.
+    isHeader: ([a, b = ""]) =>
+      /^((full|first|last|display|user) ?)?(name|handle|recipient)s?$/i.test(a) &&
+      /^((user|member|employee|recipient|reference) ?)?(id|ids|code|wallet|contact|reference)$/i.test(b),
+  },
+};
 
 /**
  * Parses a CSV/TSV recipient list strictly in-browser (zero PII leaves the device),
@@ -97,22 +151,23 @@ function levenshtein(a, b) {
  * A recipient's claim code is worked out from `salt`. Real campaigns must pass a random one and
  * keep it private: without it, anyone who can guess an ID could work out that person's code.
  */
-export function parseAndAuditRoster(csvText, campaignId = 1, round = 1, salt = "") {
+export function parseAndAuditRoster(csvText, campaignId = 1, round = 1, salt = "", format = ROSTER_FORMAT) {
+  const { split, isHeader } = FORMATS[format];
   const lines = String(csvText || "")
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);
 
   const rows = [];
+  const norms = [];
+  const letters = [];
   const seenIds = new Map();
   const seenContacts = new Map();
   const warnings = [];
 
   for (let i = 0; i < lines.length; i++) {
-    const parts = lines[i].split(/[,\t;]/).map((s) => s.trim());
-    if (i === 0 && /name|handle|recipient/i.test(parts[0]) && /id|code|wallet|contact/i.test(parts[1] || "")) {
-      continue;
-    }
+    const parts = split(lines[i]);
+    if (i === 0 && isHeader(parts)) continue;
     const name = parts[0] || `Recipient ${rows.length + 1}`;
     const refId = parts[1] || `ID-${1001 + rows.length}`;
     const contact = parts[2] || "";
@@ -135,14 +190,18 @@ export function parseAndAuditRoster(csvText, campaignId = 1, round = 1, salt = "
     }
 
     const norm = normalizeName(name);
-    for (let j = 0; j < rows.length; j++) {
-      const otherNorm = normalizeName(rows[j].name);
-      if (norm.length >= 5 && otherNorm.length >= 5 && levenshtein(norm, otherNorm) <= 2) {
+    const mine = lettersIn(norm);
+    for (let j = 0; norm && j < rows.length; j++) {
+      if (farApart(mine, letters[j])) continue;
+      const other = norms[j];
+      if (norm === other || (norm.length >= 5 && other.length >= 5 && almostSame(norm, other))) {
         rowWarnings.push(t("Similar name to {name} in row {row}", { name: rows[j].name, row: j + 1 }));
         break;
       }
     }
 
+    norms.push(norm);
+    letters.push(mine);
     const secret = keccak256(toUtf8Bytes(`SIGIL_SECRET::${salt}::${refId}::${rows.length}`)).slice(2, 26);
     const nullifier = computeNullifier(campaignId, secret);
     const leaf = computeLeaf(campaignId, round, nullifier);

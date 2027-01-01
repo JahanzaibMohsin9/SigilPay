@@ -13,9 +13,9 @@ import {
   computeSbtMintDigest,
   computeVoucherId,
 } from "../src/lib/contracts.js";
-import { ALLOWED_CALLS, MAX_BATCH, relay } from "../server/relay-core.js";
-import { createLimiter, memoryStore } from "../server/limiter.js";
-import handler from "../api/relay.js";
+import { ALLOWED_CALLS, MAX_BATCH, network, relay } from "../server/relay-core.js";
+import { createLimiter, memoryStore, redisStore } from "../server/limiter.js";
+import handler, { limitFrom } from "../api/relay.js";
 
 const vaultAddress = "0x00000000000000000000000000000000000051A1";
 const sbtAddress = "0x0000000000000000000000000000000000005B71";
@@ -55,7 +55,7 @@ function setup(overrides = {}) {
     },
   };
   const now = () => clock.now;
-  const deps = { config, chain, limiter: createLimiter(memoryStore(now), now) };
+  const deps = { config, chain, limiter: createLimiter({ ...memoryStore(now), ...overrides.store }, now) };
   return { sent, clock, go: (to, data, ip = "1.1.1.1") => relay({ body: { to, data }, ip }, deps) };
 }
 
@@ -250,4 +250,39 @@ test("/api/relay answers 200 to a health check before it is configured", async (
   assert.equal(health.body.enabled, false);
   assert.equal((await call({ method: "POST", headers: { "content-type": "application/json" }, body: {} })).status, 503);
   assert.equal((await call({ method: "DELETE" })).status, 405);
+});
+
+test("Relayer still reports a sent transaction when it can't be remembered", async () => {
+  const { go, sent } = setup({ store: { set: async () => Promise.reject(new Error("store is down")) } });
+  assert.match((await go(vaultAddress, claim())).hash, /^0x/);
+  assert.equal(sent.length, 1);
+});
+
+test("Relayer refuses everything when the shared counter is broken", async () => {
+  const realFetch = globalThis.fetch;
+  try {
+    for (const answer of [[{ error: "READONLY" }, { error: "READONLY" }], { error: "nope" }]) {
+      globalThis.fetch = async () => new Response(JSON.stringify(answer));
+      await assert.rejects(redisStore("https://kv.example.test", "token").increment("x", 60), /refused/);
+    }
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  const { go, sent } = setup({ store: { increment: async () => undefined } });
+  await assert.rejects(go(vaultAddress, claim()), code("RATE_LIMITED"));
+  assert.equal(sent.length, 0);
+});
+
+test("A mistyped limit falls back to the default instead of switching it off", () => {
+  for (const bad of [undefined, "", "lots", "-1", "1e9", "NaN"]) assert.equal(limitFrom(bad, 12), 12);
+  assert.equal(limitFrom(" 30 ", 12), 30);
+  assert.equal(limitFrom("0", 12), 0);
+});
+
+test("IPv6 addresses from one connection share a limit", () => {
+  assert.equal(network("2001:db8:0:1::5"), network("2001:0db8:0000:0001:ffff:ffff:ffff:ffff"));
+  assert.notEqual(network("2001:db8:0:1::5"), network("2001:db8:0:2::5"));
+  assert.equal(network("::1"), "0:0:0:0::/64");
+  assert.equal(network("::ffff:1.2.3.4"), "1.2.3.4");
+  assert.equal(network("1.2.3.4"), "1.2.3.4");
 });

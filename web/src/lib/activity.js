@@ -2,6 +2,7 @@ import { Contract, Interface, ZeroHash, zeroPadValue, toBeHex } from "ethers";
 import { SIGIL_SBT_ABI, SIGIL_VAULT_ABI } from "./contracts.js";
 import { TIERS, read, rpc } from "./live.js";
 import { DEPLOYED } from "./xlayer.js";
+import { storage } from "./storage.js";
 
 export const WALL_SIZE = 24;
 /** X Layer's RPC answers event queries for 100 blocks at a time. */
@@ -78,7 +79,7 @@ let mints;
 export function knownMints() {
   if (!mints) {
     try {
-      mints = JSON.parse(localStorage.getItem(MINTS_KEY) || "{}") || {};
+      mints = JSON.parse(storage.get(MINTS_KEY) || "{}") || {};
     } catch {
       mints = {};
     }
@@ -100,11 +101,7 @@ export async function findMint({ id, mintedAt }, head) {
   });
   if (!log) return "";
   mints = { ...knownMints(), [id]: log.transactionHash };
-  try {
-    localStorage.setItem(MINTS_KEY, JSON.stringify(mints));
-  } catch {
-    // Private browsing can refuse storage. The link still works for this visit.
-  }
+  storage.set(MINTS_KEY, JSON.stringify(mints));
   return log.transactionHash;
 }
 

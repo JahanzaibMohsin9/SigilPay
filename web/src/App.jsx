@@ -1,10 +1,10 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ChartNoAxesColumn, LayoutDashboard, Megaphone, ShieldCheck, Store, Ticket, Wallet } from "lucide-react";
-import { loadOrCreateBrowserIdentity } from "./lib/pq.js";
+import { IDENTITY_KEY, loadOrCreateBrowserIdentity } from "./lib/pq.js";
 import { applyLang, k, setLang, t } from "./lib/i18n.js";
 import { useLang } from "./lib/useLang.js";
 import { accountsMoved, chainMoved, connectWallet, fetchNetworkStatus, shortAddr } from "./lib/xlayer.js";
-import { Button, ToastProvider, friendlyError, useToast } from "./components/ui.jsx";
+import { Button, ErrorBoundary, ToastProvider, friendlyError, useToast } from "./components/ui.jsx";
 import LiveSimulator from "./components/LiveSimulator.jsx";
 import ClaimAndSBT from "./components/ClaimAndSBT.jsx";
 import CampaignStudio from "./components/CampaignStudio.jsx";
@@ -72,6 +72,13 @@ function Shell() {
       live = false;
       clearInterval(timer);
     };
+  }, []);
+
+  // Another tab may replace the key. Using the old one here would sign for a key nobody kept.
+  useEffect(() => {
+    const onStorage = (e) => e.key === IDENTITY_KEY && e.newValue && setIdentity(loadOrCreateBrowserIdentity());
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
   }, []);
 
   // If the account or chain changes in the wallet, ask to connect again rather than guess.
@@ -180,7 +187,7 @@ function Shell() {
       <main id="main" ref={mainRef} tabIndex={-1}>
         {TABS.filter((item) => opened.has(item.id)).map((item) => (
           <div key={item.id} hidden={item.id !== tab}>
-            {screens[item.id]}
+            <ErrorBoundary>{screens[item.id]}</ErrorBoundary>
           </div>
         ))}
       </main>
@@ -202,8 +209,10 @@ function Shell() {
 
 export default function App() {
   return (
-    <ToastProvider>
-      <Shell />
-    </ToastProvider>
+    <ErrorBoundary>
+      <ToastProvider>
+        <Shell />
+      </ToastProvider>
+    </ErrorBoundary>
   );
 }

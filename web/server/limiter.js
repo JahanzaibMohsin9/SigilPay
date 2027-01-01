@@ -12,7 +12,7 @@ export function createLimiter(store, now = Date.now) {
     async check(name, { max, seconds }) {
       const window = Math.floor(now() / 1000 / seconds);
       const count = await store.increment(`relay:${name}:${window}`, seconds);
-      if (count > max) {
+      if (!(count <= max)) {
         const wait = seconds - (Math.floor(now() / 1000) % seconds);
         const error = new RelayError(429, "RATE_LIMITED", "Too many requests. Wait a while and try again.");
         error.retryAfter = wait;
@@ -56,9 +56,13 @@ export function redisStore(url, token) {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify(commands),
+      signal: AbortSignal.timeout(5_000),
     });
     if (!res.ok) throw new Error(`Rate limit store answered ${res.status}`);
-    return (await res.json()).map((r) => r.result);
+    const answers = await res.json();
+    // A command can fail inside a 200 answer. Without a count there's no limit, so stop here.
+    if (!Array.isArray(answers) || answers.some((r) => r.error)) throw new Error("Rate limit store refused a command");
+    return answers.map((r) => r.result);
   }
   return {
     increment: async (key, seconds) => (await run(["INCR", key], ["EXPIRE", key, seconds]))[0],

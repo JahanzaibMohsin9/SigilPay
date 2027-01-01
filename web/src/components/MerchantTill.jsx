@@ -1,12 +1,13 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import QRCode from "qrcode";
 import { Delete, PenLine, QrCode } from "lucide-react";
-import { keccak256, getBytes, parseUnits, isAddress, formatUnits } from "ethers";
+import { ZeroAddress, keccak256, getBytes, parseUnits, formatUnits } from "ethers";
 import { signMLDSA65, verifyMLDSA65Local } from "../lib/pq.js";
 import { computeRedeemDigest, computeVoucherId } from "../lib/contracts.js";
 import { computeCommercialFeeSplit } from "../lib/merkle.js";
-import { verifyMLDSA65OnChain, DEPLOYED } from "../lib/xlayer.js";
-import { LIVE, amountText, billNumber, loadCampaign, loadVoucher, read, send } from "../lib/live.js";
+import { verifyMLDSA65OnChain, readAddress, DEPLOYED } from "../lib/xlayer.js";
+import { LIVE, amountText, billNumber, loadCampaign, loadVoucher, read, rpc, send } from "../lib/live.js";
+import { pack, savedList, storage, unpack } from "../lib/storage.js";
 import { useLive } from "../lib/useLive.js";
 import { t } from "../lib/i18n.js";
 import { Button, Field, Notice, PageHead, SectionHead, Sigil, Tag, TxLink, friendlyError, nextPaint, useToast } from "./ui.jsx";
@@ -16,6 +17,24 @@ const DEMO_VAULT = "0x0000000000000000000000000000000000005161";
 /** The relayer takes this many bills in one transaction. */
 const BATCH = 8;
 
+const DAY = 86400;
+/** Paid bills to keep in the list after a reload. */
+const KEEP_PAID = 50;
+const BILLS_KEY = `sigilpay.bills.${DEPLOYED.vaultAddress.toLowerCase()}`;
+const LAST_POOL_KEY = `sigilpay.till.${DEPLOYED.vaultAddress.toLowerCase()}`;
+
+const savedBills = () => (LIVE ? savedList(BILLS_KEY) : []);
+
+/** Signed bills are worth money, so they outlive a reload. Returns false if the browser refused. */
+function saveBills(queue) {
+  if (!LIVE) return true;
+  const paid = queue.filter((q) => q.settled).slice(0, KEEP_PAID);
+  return storage.set(BILLS_KEY, JSON.stringify(queue.filter((q) => !q.settled || paid.includes(q))));
+}
+
+const checkBill = (item, digest = item.digest) =>
+  verifyMLDSA65Local(getBytes(item.publicKeyHex), getBytes(item.signatureHex), digest);
+
 export default function MerchantTill({ identity, wallet }) {
   const [merchantName, setMerchantName] = useState("X Layer Espresso & Mart");
   const [merchantAddr, setMerchantAddr] = useState("0x70586BeEB7b7Aa2e7966DF9c8493C6CbFd75C625");
@@ -24,24 +43,30 @@ export default function MerchantTill({ identity, wallet }) {
   const [offline, setOffline] = useState(!LIVE);
   const [bill, setBill] = useState(null);
   const [billQr, setBillQr] = useState("");
-  const [queue, setQueue] = useState([]);
+  const [queue, setQueue] = useState(savedBills);
   const [result, setResult] = useState(null);
   const [settling, setSettling] = useState(false);
   const toast = useToast();
   const counterRef = useRef(null);
 
   const id = campaignId.trim();
-  const shop = merchantAddr.trim();
-  const addrOk = isAddress(shop);
+  const shop = readAddress(merchantAddr);
+  const addrOk = Boolean(shop) && shop !== ZeroAddress;
+  const poolKey = `${id}/${identity.fingerprint}/${shop}`;
   const pool = useLive(async () => {
     if (!/^\d{1,18}$/.test(id)) return null;
     const [campaign, voucher] = await Promise.all([loadCampaign(id), loadVoucher(id, identity.fingerprint)]);
     const approved = campaign.openMerchants || (addrOk && (await read.vault.approvedMerchant(id, shop)));
-    return { campaign, voucher, approved };
-  }, [id, identity.fingerprint, shop]);
+    const found = { campaign, voucher, approved };
+    storage.set(LAST_POOL_KEY, pack({ for: poolKey, ...found }));
+    return found;
+  }, [poolKey]);
+  // With no connection, the till works from the last answer it got to this same question.
+  const lastPool = useMemo(() => unpack(storage.get(LAST_POOL_KEY)), [pool.error]);
+  const known = pool.data || (pool.error && lastPool?.for === poolKey ? lastPool : null);
 
   const unit = LIVE
-    ? { decimals: pool.data?.campaign.decimals ?? 18, symbol: pool.data?.campaign.symbol ?? "OKB", places: 6 }
+    ? { decimals: known?.campaign.decimals ?? 18, symbol: known?.campaign.symbol ?? "OKB", places: 6 }
     : { decimals: 6, symbol: "USDT", places: 2 };
   const money = (units) => {
     if (LIVE) return `${amountText(units, unit.decimals, 8)} ${unit.symbol}`;
@@ -53,26 +78,36 @@ export default function MerchantTill({ identity, wallet }) {
   const gross =
     amountPattern.test(amount) && /\d/.test(amount) ? parseUnits(amount.replace(/\.$/, "") || "0", unit.decimals) : 0n;
   const split = computeCommercialFeeSplit(gross, 50n);
-  const voucher = pool.data?.voucher;
-  // The voucher moved on without this bill, for example because it was spent on another device.
-  const isStale = (q) => LIVE && !q.settled && q.voucherId === voucher?.voucherId && q.nonce < Number(voucher.nonce);
+  const voucher = known?.voucher;
+  const now = Date.now() / 1000;
+  const sameVoucher = (a, b) => a.voucherId === b.voucherId;
+  const expired = queue.filter((q) => LIVE && !q.settled && q.deadline <= now);
+  // A bill that can't be paid any more: it expired, the voucher moved on without it, for example on
+  // another device, or it was signed to follow a bill that has since expired.
+  const isStale = (q) =>
+    LIVE &&
+    !q.settled &&
+    (expired.includes(q) ||
+      (voucher && sameVoucher(q, voucher) && q.nonce < Number(voucher.nonce)) ||
+      expired.some((e) => sameVoucher(e, q) && e.nonce < q.nonce && q.deadline - DAY < e.deadline));
   const open = queue.filter((q) => !q.settled && !isStale(q));
-  const queued = open.reduce((sum, q) => sum + BigInt(q.signedAmount || q.amount), 0n);
+  const mine = voucher ? open.filter((q) => sameVoucher(q, voucher)) : open;
+  const queued = mine.reduce((sum, q) => sum + BigInt(q.signedAmount || q.amount), 0n);
   const left = voucher ? voucher.balance - queued : 0n;
 
   let blocked = "";
   if (LIVE) {
-    if (pool.error) blocked = friendlyError(pool.error);
-    else if (!pool.data) blocked = t("Reading the voucher from X Layer.");
+    if (!known) blocked = pool.error ? friendlyError(pool.error) : t("Reading the voucher from X Layer.");
     else if (!voucher.active) blocked = t("This browser's key has no voucher here. Claim one first.");
-    else if (!pool.data.approved) blocked = t("This campaign hasn't approved that shop.");
+    else if (!known.approved) blocked = t("This campaign hasn't approved that shop.");
+    else if (known.campaign.frozen) blocked = t("The cold guardians have frozen this campaign.");
     else if (gross > left) blocked = t("That's more than the {amount} left on the voucher.", { amount: money(left > 0n ? left : 0n) });
   }
 
   // Payments spend a voucher in order, so a bill can only settle after the ones signed before it.
   const good = open.filter((q) => q.localVerified).sort((a, b) => a.nonce - b.nonce);
   const ready = LIVE
-    ? good.filter((q) => !open.some((other) => !other.localVerified && other.voucherId === q.voucherId && other.nonce < q.nonce))
+    ? good.filter((q) => !open.some((other) => !other.localVerified && sameVoucher(other, q) && other.nonce < q.nonce))
     : good;
 
   useEffect(() => {
@@ -84,6 +119,33 @@ export default function MerchantTill({ identity, wallet }) {
     }
     QRCode.toDataURL(JSON.stringify(bill), { width: 400, margin: 0 }).then(setBillQr).catch(() => {});
   }, [bill]);
+
+  useEffect(() => {
+    saveBills(queue);
+  }, [queue]);
+
+  // A till open in another tab shares the same bills.
+  useEffect(() => {
+    const onStorage = (e) => e.key === BILLS_KEY && setQueue(savedBills());
+    window.addEventListener("storage", onStorage);
+    window.addEventListener("online", pool.reload);
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener("online", pool.reload);
+    };
+  }, [pool.reload]);
+
+  // A payment can land after the till stopped waiting for it. Its receipt says so.
+  const unsure = queue.filter((q) => q.sent && !q.settled && isStale(q));
+  useEffect(() => {
+    for (const hash of new Set(unsure.map((q) => q.sent))) {
+      rpc()
+        .getTransactionReceipt(hash)
+        .then((receipt) => receipt?.status === 1 && markSettled(unsure.filter((q) => q.sent === hash), hash))
+        .catch(() => {});
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [unsure.map((q) => q.billId).join()]);
 
   // Bills are tied to one key's voucher, so a new key starts with an empty till.
   useEffect(() => {
@@ -112,7 +174,7 @@ export default function MerchantTill({ identity, wallet }) {
       amount: gross.toString(),
       voucherId,
       nonce: Number(voucher?.nonce ?? queue.length) + (LIVE ? waiting : 0),
-      deadline: Math.floor(Date.now() / 1000) + 86400,
+      deadline: Math.floor(Date.now() / 1000) + DAY,
     });
     setResult(null);
   }
@@ -134,9 +196,7 @@ export default function MerchantTill({ identity, wallet }) {
     const item = {
       ...bill,
       digest,
-      publicKey: identity.publicKey,
       publicKeyHex: identity.publicKeyHex,
-      signature,
       signatureHex,
       sigilHash: keccak256(signature),
       localVerified: verifyMLDSA65Local(identity.publicKey, signature, digest),
@@ -144,9 +204,10 @@ export default function MerchantTill({ identity, wallet }) {
     };
     setQueue((prev) => [item, ...prev]);
     setBill(null);
-    if (offline) toast(t("Bill {code} signed and added to your bills.", { code: item.code }));
+    if (!saveBills([item, ...queue])) toast(t("This browser can't store bills. Settle them before you close the page."), "bad");
+    else if (offline) toast(t("Bill {code} signed and added to your bills.", { code: item.code }));
     // Anything signed earlier has to go first.
-    else await settle(LIVE ? [...ready, item] : [item]);
+    if (!offline) await settle(LIVE ? [...ready, item] : [item]);
   }
 
   /** Changes the amount on a signed bill, or puts it back, so the local check can be seen working. */
@@ -161,7 +222,7 @@ export default function MerchantTill({ identity, wallet }) {
           signedAmount: item.signedAmount ? undefined : item.amount,
           amount: altered,
           digest,
-          localVerified: verifyMLDSA65Local(item.publicKey, item.signature, digest),
+          localVerified: checkBill(item, digest),
         };
       })
     );
@@ -169,7 +230,10 @@ export default function MerchantTill({ identity, wallet }) {
 
   const markSettled = (items, hash = "") => {
     const ids = new Set(items.map((i) => i.billId));
-    setQueue((prev) => prev.map((q) => (ids.has(q.billId) ? { ...q, settled: true, hash } : q)));
+    // The signature has done its job, and it's most of what a bill takes up in storage.
+    setQueue((prev) =>
+      prev.map((q) => (ids.has(q.billId) ? { ...q, settled: true, hash, publicKeyHex: "", signatureHex: "" } : q))
+    );
   };
 
   async function settle(items) {
@@ -198,7 +262,11 @@ export default function MerchantTill({ identity, wallet }) {
             call: group.length === 1 ? "redeemVoucher" : "batchRedeemVouchers",
             args: [group.length === 1 ? requests[0] : requests],
             wallet,
-            onHash: (h) => setResult({ pending: h }),
+            onHash: (h) => {
+              const ids = new Set(group.map((b) => b.billId));
+              setQueue((prev) => prev.map((q) => (ids.has(q.billId) ? { ...q, sent: h } : q)));
+              setResult({ pending: h });
+            },
           });
           markSettled(group, hash);
           paid.push(...group);
@@ -206,7 +274,7 @@ export default function MerchantTill({ identity, wallet }) {
         }
       } else {
         for (const item of items) {
-          const res = await verifyMLDSA65OnChain(item.publicKey, item.signature, getBytes(item.digest));
+          const res = await verifyMLDSA65OnChain(getBytes(item.publicKeyHex), getBytes(item.signatureHex), getBytes(item.digest));
           if (!res.valid) throw new Error(t("X Layer refused bill {code}.", { code: item.code }));
         }
         markSettled(items);
@@ -287,6 +355,9 @@ export default function MerchantTill({ identity, wallet }) {
             {bill ? t("Replace bill") : t("Create bill")}
           </Button>
           {blocked && <p className="care-note">{blocked}</p>}
+          {!blocked && LIVE && !pool.data && (
+            <p className="care-note">{t("X Layer can't be reached. These are the last figures this till read.")}</p>
+          )}
           <details className="shop" open={!addrOk || undefined}>
             <summary>
               {t("Shop details")} <span>{merchantName}</span>
@@ -417,7 +488,9 @@ export default function MerchantTill({ identity, wallet }) {
                             ? t("Paid")
                             : t("Accepted")
                           : isStale(item)
-                            ? t("Out of date")
+                            ? expired.includes(item)
+                              ? t("Expired")
+                              : t("Out of date")
                             : item.localVerified
                               ? t("Signed, waiting")
                               : t("Blocked, amount changed")}

@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import React, { Component, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Check, CheckCircle2, Copy, Info, LoaderCircle, XCircle } from "lucide-react";
 import { t } from "../lib/i18n.js";
 import { explain } from "../lib/live.js";
@@ -215,6 +215,31 @@ export function Voucher({ tone = "green", kind, serial, value, unit, rows, hash,
       {footer}
     </div>
   );
+}
+
+/** Keeps one broken screen from taking the whole app down with it. */
+export class ErrorBoundary extends Component {
+  state = { broken: false };
+
+  static getDerivedStateFromError() {
+    return { broken: true };
+  }
+
+  render() {
+    if (!this.state.broken) return this.props.children;
+    return (
+      <div className="page">
+        <Notice tone="bad" title={t("This page stopped working")}>
+          <p>{t("Your key and your vouchers aren't affected. Reload to carry on.")}</p>
+          <div className="actions">
+            <Button small onClick={() => window.location.reload()}>
+              {t("Reload")}
+            </Button>
+          </div>
+        </Notice>
+      </div>
+    );
+  }
 }
 
 const ToastContext = createContext(() => {});

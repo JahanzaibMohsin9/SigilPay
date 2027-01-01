@@ -197,7 +197,7 @@ export default function PassCare({ identity, setIdentity, wallet, onConnectWalle
           wallet,
           onHash: (h) => setRecoverStatus({ hash: (hash = h) }),
         });
-        setIdentity(commitPendingIdentity());
+        setIdentity(commitPendingIdentity(fresh));
         setRecoverStatus({
           hash,
           done: t("Your SigilPass is back"),

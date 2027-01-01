@@ -24,6 +24,7 @@ export const SIGIL_VAULT_ABI = [
   "function revokeSpendingPass(bytes32 voucherId, bytes32 passId, bytes ownerMlDsaPubKey, bytes ownerMlDsaSig)",
   "function redeemWithPass(bytes32 passId, address merchant, uint256 amount, bytes32 billId, uint64 deadline, bytes passMlDsaPubKey, bytes passMlDsaSig)",
   "function guardianSetMerchant(uint256 campaignId, address merchant, bool approved, tuple(bytes pkA, bytes sigA, bytes pkB, bytes sigB) sigs)",
+  "function guardianCancelVoucher(uint256 campaignId, bytes32 voucherId, tuple(bytes pkA, bytes sigA, bytes pkB, bytes sigB) sigs)",
   "function coldSetFrozen(uint256 campaignId, bool frozen, tuple(bytes pkA, bytes sigA, bytes pkB, bytes sigB) sigs)",
   "function guardianAdvanceRound(uint256 campaignId, bytes32 newMerkleRoot, tuple(bytes pkA, bytes sigA, bytes pkB, bytes sigB) sigs)",
   "function nullifierUsed(uint256 campaignId, bytes32 nullifier) view returns (bool)",
@@ -63,6 +64,8 @@ export const SIGIL_VAULT_ABI = [
   "error TokenTransferFailed()",
   "error NativeTransferFailed()",
   "error UnexpectedMsgValue()",
+  "error NotAToken()",
+  "error TooManySponsors()",
 ];
 
 export const SIGIL_SBT_ABI = [
@@ -99,6 +102,7 @@ export const SIGIL_SBT_ABI = [
   "error WrongRecoveryKey()",
   "error InvalidSLHDSAProof()",
   "error KeyRetired()",
+  "error SelfLinkOnly()",
 ];
 
 // ---- Exact Client-Side Domain-Separated Digest Builders (Mirroring Solidity Byte-for-Byte) ----

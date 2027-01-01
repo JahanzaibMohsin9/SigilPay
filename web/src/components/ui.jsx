@@ -1,6 +1,6 @@
 import React, { Component, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Check, CheckCircle2, Copy, Info, LoaderCircle, XCircle } from "lucide-react";
-import { t } from "../lib/i18n.js";
+import { getLang, t } from "../lib/i18n.js";
 import { explain } from "../lib/live.js";
 import { sigilBands } from "../lib/sigil.js";
 import { txExplorerLink } from "../lib/xlayer.js";
@@ -17,6 +17,13 @@ export function friendlyError(error) {
   }
   return text;
 }
+
+export const dateText = (unix) =>
+  new Date(unix * 1000).toLocaleDateString(getLang() === "zh" ? "zh-CN" : "en-GB", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
 
 export function shortHash(value, head = 10, tail = 6) {
   if (!value || value.length <= head + tail + 1) return value || "";

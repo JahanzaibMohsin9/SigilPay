@@ -30,8 +30,11 @@ c.totalFunded == c.unclaimedBalance
 ## 3. Privacy & Offline Resilience
 
 - **Zero PII Onchain:** Private campaign rosters (names, emails, handles, IDs) are audited for duplicates locally inside the browser and committed onchain only as a single 32-byte sorted-pair Keccak256 Merkle root.
-- **Offline QR Checkout:** A customer's phone signs a domain-separated `SIGIL_REDEEM_V1` bill digest with ML-DSA-65 offline. The merchant till verifies the signature locally via `@noble/post-quantum` and queues bills for 1-click `batchRedeemVouchers()` settlement once connectivity returns. Signed bills are kept in the browser, so they survive a reload, and the app itself opens offline after one visit.
-- **Bounded Spending Passes:** Voucher holders delegate capped sub-keys (`merchantLimit`, `maxAmount`, `maxUses`, `expiresAt`) revocable in one ML-DSA-65 signature.
+- **Checkout on two phones:** The till shows a payment link as a QR code. The customer's phone opens it, signs a `SIGIL_REDEEM_V1` digest with ML-DSA-65 and pays. The till watches the vault's `VoucherRedeemed` events and marks a bill paid only if the bill number, campaign, shop and full amount all match, so a campaign with a made-up token or a smaller payment can't pass for the real thing.
+- **Checkout with no signal:** A signed bill is about 5 KB, too much for one QR code, so the customer's phone shows it as a loop of up to 24 small ones. The till's camera collects them in any order, checks the signature locally and queues the bill. Signed bills survive a reload, and the app itself opens offline after one visit.
+- **Settling:** `settleBills` pays every good bill and skips the others, and `BillSkipped` says why. A bill signed with the nonce `ANY_ORDER` can settle before or after any other. Its bill number still works only once per voucher.
+- **Bounded Spending Passes:** Voucher holders delegate capped sub-keys (`merchantLimit`, `maxAmount`, `maxUses`, `expiresAt`) revocable in one ML-DSA-65 signature. `agent/` lets an AI agent spend from one.
+- **Amounts per person:** A private list can give each person their own amount. The leaf is `keccak256(campaignId, round, nullifier, amount)`, 100 bytes long, so it can't be mistaken for a fixed-amount leaf (68) or a tree node (64).
 
 ## 4. Linking and Recovering a SigilPass
 
@@ -43,18 +46,24 @@ A SigilPass belongs to an ML-DSA-65 key, not to an address. Each of these action
 | `setRecoveryKey` | The pass's ML-DSA-65 key | Stores the fingerprint of an SLH-DSA key. It can be set once, so a stolen ML-DSA-65 key can't replace it |
 | `rotateKeyWithSLHDSA` | The SLH-DSA key and the new ML-DSA-65 key | Gives the pass a new key and retires the old one for good |
 
-The web app turns the SLH-DSA key into a paper code of twelve groups of four characters. It holds 192 bits of randomness, the pass number and a checksum. The code is shown once and never stored. Recovery moves the pass, not vouchers: those stay with the key that claimed them.
+The web app turns the SLH-DSA key into a paper code of twelve groups of four characters. It holds 192 bits of randomness, the pass number and a checksum. The code is shown once and never stored. After a recovery, `recoverVouchers` moves the old key's vouchers to the new one. Anyone can send it, because the pass contract records which key replaced which. Spending passes the old key gave out stop working.
+
+In version 1, recovery moves only the pass.
 
 ## 5. Gas Relayer
 
 `web/api/relay.js` pays gas for people without a wallet. Every call it sends is already signed by the user, so it can delay a request but can't change one.
 
-- It sends only `claimVoucher`, `redeemVoucher`, `batchRedeemVouchers`, `mintWithProof`, `linkWallet` and `rotateKeyWithSLHDSA`, and only to the two SigilPay contracts. It decodes each call and refuses anything that doesn't encode back to the same bytes.
+- It sends only these calls, and only to the two SigilPay contracts: `claimVoucher`, `claimAmount`, `redeemVoucher`, `batchRedeemVouchers`, `settleBills`, `redeemWithPass`, `grantSpendingPass`, `revokeSpendingPass`, `recoverVouchers`, `mintWithProof`, `linkWallet`, `setRecoveryKey` and `rotateKeyWithSLHDSA`. It decodes each call and refuses anything that doesn't encode back to the same bytes.
 - It checks every post-quantum signature itself and simulates the call before spending gas.
 - It limits requests per IP address, per key and per day, and caps gas and gas price. It stops when its balance runs low.
 - Without a KV store, each server instance counts its own limits. Set `KV_REST_API_URL` and `KV_REST_API_TOKEN` to share them. Either way, the most it can lose is the small balance it holds.
 
-Paper backups, spending passes, guardian actions, new campaigns and refunds need a connected wallet with a little OKB.
+Guardian actions, new campaigns and refunds need a connected wallet with a little OKB.
+
+### Guardians on separate devices
+
+Each guardian makes an everyday and a cold key in their own browser and sends the campaign's creator a code that holds only the two fingerprints. To act, one guardian opens a request and shares a link. The other sees the action in plain words, signs it and sends the approval back as text or a file. The signature covers the campaign, a nonce and that one action, so an approval can't be reused or changed.
 
 ## 6. Threat Model & Prototype Boundaries
 
@@ -66,19 +75,20 @@ Paper backups, spending passes, guardian actions, new campaigns and refunds need
 | Unauthorized merchant redemption (voucher misuse) | Enforceable per-campaign merchant allowlist (`MerchantNotApproved()`) |
 | Lost or stolen SigilPass key | An SLH-DSA paper backup moves the pass to a new key and retires the old one |
 | Private claim code leaking through server logs | Codes sit behind the `#` in the link, which browsers never send to a server |
-| Relayer drained or misused | Six allowed calls, local signature checks, rate and gas limits, and a separate wallet with a small balance |
+| Relayer drained or misused | Thirteen allowed calls, local signature checks, rate and gas limits, and a separate wallet with a small balance |
 | Lost guardian keys | Keys are saved only to a file the campaign owner downloads. Without that file, nobody can freeze or manage the campaign |
 | Two everyday guardian keys stolen | They control that campaign's money: they can cancel any voucher, which returns its balance to the pool, then publish a recipient list of their own and claim it. Two cold keys can freeze the campaign and replace the everyday ones, so keep each key with a different person |
 | Someone copies a private claim before it lands | A claim's code and proof are visible while the transaction waits, and a code works for whoever uses it first. The relayer sends straight to X Layer's own RPC, which keeps that window to about a block. Treat a private link like cash |
-| Tokens that charge a fee on transfer | The source here credits what actually arrives. The live vault records the amount it asked for, so such a token would leave its campaign short. Tokens that change balances by themselves aren't supported by either. The studio warns creators before they fund one |
+| Tokens that charge a fee on transfer | Version 2 credits what actually arrives. Version 1 records the amount it asked for, so such a token would leave its campaign short. Tokens that change balances by themselves aren't supported by either. The studio warns creators before they fund one |
+| A hijacked or confused AI agent | It holds a spending pass, not the voucher's key. The vault enforces the shop, total, number of uses and end date |
 | Offline double-spend before settlement | Offline signatures cannot prove global state until settled; shops carry bounded exposure capped by last-synced balance until batch settlement |
 | Smart contract audit status | Built for X Layer Post-Quantum Season; independent third-party audit is required prior to institutional TVL |
 
-## 7. Known Issues in the Deployed Contracts
+## 7. Known Issues in Version 1
 
-The live contracts were deployed from commit `3117a5e` and can't be upgraded. A later review found the issues below. Each one was reproduced in a test against that source. All are fixed in `contracts/src`, and covered by `contracts/test/SigilPaySafety.t.sol`, but **the fixed contracts haven't been deployed**.
+Version 1 is the vault at `0x6D3D077c3088200143606819Ef31456D16B0061D`, deployed from commit `3117a5e`. It can't be upgraded. The [README](../README.md#live-on-x-layer-mainnet) says which version is live now. A later review found the issues below, and each was reproduced in a test against that source. Version 2 fixes them all, covered by `contracts/test/SigilPaySafety.t.sol`.
 
-| Issue in the live contracts | What it means | Fix in this repository |
+| Issue in version 1 | What it means | Fix in version 2 |
 | --- | --- | --- |
 | A campaign can be funded with a token address that has no contract yet | The vault records money it never received. If a token is later created at that address, the fake campaign can draw on honest campaigns that use it. OKB, USDT, USDG and any token that already exists aren't affected | `createCampaign` refuses an address with no code, and the vault credits only what arrives |
 | One sponsor that refuses its refund blocks everyone's | `refundExpired` reverts as a whole, so no sponsor of that campaign gets unclaimed money back. Anyone can add themselves as a sponsor | A failed refund is set aside, and that sponsor collects it with `withdrawRefund`. A campaign takes at most 100 sponsors |
@@ -86,4 +96,4 @@ The live contracts were deployed from commit `3117a5e` and can't be upgraded. A 
 | A SigilPass can be put on an address that didn't ask for it | Each address holds one pass, so that address can't hold its own until the other is moved | `returnPass` gets rid of it, and after that only the address itself can link a pass |
 | Bill numbers are shared by every voucher | Someone who sees a payment waiting can use its bill number first, and the payment fails. No money moves, and signing a new bill works. The app uses random bill numbers, so they can't be guessed in advance | Bill numbers are counted per voucher |
 
-Until there's a new deployment, keep campaigns on the live vault small, and cancel lost vouchers before the campaign's refund.
+Keep campaigns on a version 1 vault small, and cancel lost vouchers before the campaign's refund.

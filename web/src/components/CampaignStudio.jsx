@@ -8,15 +8,15 @@ import {
   keccak256,
   parseUnits,
   randomBytes,
-  solidityPackedKeccak256,
   toUtf8Bytes,
 } from "ethers";
 import { Coins, Download, KeyRound, Printer, Rocket, Send } from "lucide-react";
 import { ROSTER_FORMAT, parseAndAuditRoster } from "../lib/merkle.js";
 import { signMLDSA65 } from "../lib/pq.js";
 import { encodeProof } from "../lib/sbtSvg.js";
-import { createGuardianKeys, exportGuardianKeys, signPair } from "../lib/guardianKeys.js";
-import { SIGIL_VAULT_ABI, computeGuardianDigest } from "../lib/contracts.js";
+import { createGuardianKeys, exportGuardianKeys, readGuardianCode, signPair } from "../lib/guardianKeys.js";
+import { askDigest, askLink, guardianAction } from "../lib/guardianActions.js";
+import { SIGIL_VAULT_ABI } from "../lib/contracts.js";
 import { DEPLOYED, TOKENS, readAddress } from "../lib/xlayer.js";
 import {
   LIVE,
@@ -31,12 +31,13 @@ import {
   saveCampaign,
   savedCampaigns,
   send,
+  vaultVersion,
 } from "../lib/live.js";
 import { useLive } from "../lib/useLive.js";
 import { download, toCsv } from "../lib/download.js";
 import { k, t } from "../lib/i18n.js";
-import { parseAmount } from "./SpendingPasses.jsx";
-import { dateText } from "./ClaimAndSBT.jsx";
+import { parseAmount } from "../lib/passes.js";
+import CampaignInsights from "./CampaignInsights.jsx";
 import {
   Button,
   CopyButton,
@@ -50,6 +51,7 @@ import {
   Tag,
   TxNotice,
   Voucher,
+  dateText,
   friendlyError,
   useToast,
 } from "./ui.jsx";
@@ -61,6 +63,10 @@ Carlos Rivera,KOL-101,@carlos_okx
 Lin Wei,KOL-104,@amina_xlayer
 Priya Patel,KOL-105,@priya_builder
 David Kim,KOL-106,@dkim_pump`;
+
+const SAMPLE_AMOUNTS = SAMPLE_ROSTER.split("\n")
+  .map((line, i) => `${line},${i ? ["0.002", "0.001", "0.001", "0.003", "0.001", "0.002"][i - 1] : "Amount"}`)
+  .join("\n");
 
 const PREVIEW_CARDS = 4;
 const vaultEvents = new Interface(SIGIL_VAULT_ABI);
@@ -76,7 +82,7 @@ const payable = (text) => {
   return address === ZeroAddress ? "" : address;
 };
 
-const rosterOf = (c) => parseAndAuditRoster(c.csv, c.id, c.round, c.salt, c.format ?? 1);
+const rosterOf = (c) => parseAndAuditRoster(c.csv, c.id, c.round, c.salt, c.format ?? 1, c.varied ? c.decimals : null);
 
 /** What the vault says about a saved campaign. One that can't be read doesn't hide the others. */
 async function campaignState(c) {
@@ -85,6 +91,19 @@ async function campaignState(c) {
   } catch (err) {
     return [c.id, { missing: err.code === "CampaignNotFound", failed: true }];
   }
+}
+
+/** The vault needs one amount for its records. With many, the smallest is the most honest. */
+const smallest = ({ recipients }) => recipients.reduce((low, r) => (low === 0n || r.amount < low ? r.amount : low), 0n);
+
+const fingerprintsOf = (keys) => ({ ml: keys.ml.map((key) => key.fingerprint), slh: keys.slh.map((key) => key.fingerprint) });
+
+/** The six keys behind three guardian codes, or null until all three are right and different. */
+function teamFrom(codes) {
+  const people = codes.map(readGuardianCode);
+  if (people.some((p) => !p)) return null;
+  const keys = { ml: people.map((p) => p.ml), slh: people.map((p) => p.slh) };
+  return new Set(keys.ml).size === 3 && new Set(keys.slh).size === 3 ? keys : null;
 }
 
 const myCampaigns = () => savedCampaigns().filter((c) => c.vault === DEPLOYED.vaultAddress);
@@ -110,6 +129,9 @@ export default function CampaignStudio({ guardianKeys, setGuardianKeys, wallet, 
   const [merchantPolicy, setMerchantPolicy] = useState("allowlist");
   const [shops, setShops] = useState("");
   const [rosterCsv, setRosterCsv] = useState(SAMPLE_ROSTER);
+  const [varied, setVaried] = useState(false);
+  const [teamMode, setTeamMode] = useState("mine");
+  const [teamCodes, setTeamCodes] = useState(["", "", ""]);
   const [guardiansBusy, setGuardiansBusy] = useState(false);
   const [keysSaved, setKeysSaved] = useState(false);
   const [cardQrs, setCardQrs] = useState({});
@@ -125,15 +147,12 @@ export default function CampaignStudio({ guardianKeys, setGuardianKeys, wallet, 
   const isPrivate = active ? active.mode === "private-merkle" : mode === "private-merkle";
   // Checking a long list for look-alike names takes a moment, so it runs behind the typing.
   const settledCsv = useDeferredValue(rosterCsv);
-  const draftRoster = useMemo(() => parseAndAuditRoster(settledCsv, 1, 1), [settledCsv]);
   const liveRoster = useMemo(() => (active?.csv ? rosterOf(active) : null), [active]);
-  const roster = liveRoster || draftRoster;
-
   const origin = window.location.origin;
-  const linkFor = (code, proof = []) =>
+  const linkFor = (code, proof = [], amount = 0n) =>
     `${origin}/?tab=claim#campaign=${active?.id ?? 1}&code=${encodeURIComponent(code)}${
       active && proof.length ? `&proof=${encodeProof(proof)}` : ""
-    }`;
+    }${active && amount > 0n ? `&amount=${amount}` : ""}`;
   const shareCode = active?.code ?? accessCode;
   const shareLink = linkFor(shareCode);
   const linksWork = !LIVE || Boolean(active);
@@ -151,16 +170,26 @@ export default function CampaignStudio({ guardianKeys, setGuardianKeys, wallet, 
   );
   const tokenInfo = isToken && token.data?.asset === assetAddress ? token.data : null;
   const decimals = tokenInfo?.decimals ?? (asset === "USDT" || asset === "USDG" ? 6 : 18);
+  // Each person can get their own amount once the vault is version 2.
+  const version = useLive(vaultVersion, []).data;
+  const canVary = version >= 2;
+  const byPerson = mode === "private-merkle" && varied && canVary;
+  const draftRoster = useMemo(
+    () => parseAndAuditRoster(settledCsv, 1, 1, "", ROSTER_FORMAT, byPerson ? decimals : null),
+    [settledCsv, byPerson, decimals]
+  );
+  const roster = liveRoster || draftRoster;
   const countOk = isPrivate || (/^\d{1,5}$/.test(count.trim()) && Number(count) > 0);
   const vouchers = isPrivate ? draftRoster.totalCount : countOk ? Number(count) : 0;
-  const each = parseAmount(voucherAmount, decimals) ?? 0n;
-  const funding = each * BigInt(vouchers);
+  const each = byPerson ? smallest(draftRoster) : (parseAmount(voucherAmount, decimals) ?? 0n);
+  const funding = byPerson ? draftRoster.totalAmount : each * BigInt(vouchers);
   const poolText = amountText(funding, decimals, 18);
   const tooLittle = tokenInfo?.balance !== undefined && tokenInfo.balance < funding;
   const tokenReady = !LIVE || !isToken || (Boolean(tokenInfo) && !tooLittle);
   const isAntiDump = asset === "CUSTOM" && merchantPolicy === "allowlist";
   const daysOk = /^\d{1,3}$/.test(days.trim()) && Number(days) > 0;
-  const draftOk = each > 0n && vouchers > 0 && shopsOk && tokenOk && countOk && daysOk && tokenReady && title.trim();
+  const team = teamMode === "codes" ? teamFrom(teamCodes) : guardianKeys && keysSaved ? fingerprintsOf(guardianKeys) : null;
+  const draftOk = draftRoster.amountsOk && each > 0n && vouchers > 0 && shopsOk && tokenOk && countOk && daysOk && tokenReady && title.trim();
 
   const symbol = active?.symbol || (asset === "CUSTOM" ? tokenInfo?.symbol || t("tokens") : asset);
   const shownAmount = active?.amount || voucherAmount;
@@ -174,7 +203,7 @@ export default function CampaignStudio({ guardianKeys, setGuardianKeys, wallet, 
     Promise.all(
       roster.recipients.map(async (r) => [
         r.leaf,
-        await QRCode.toDataURL(linkFor(r.secret, r.proof), { width: 336, margin: 0, errorCorrectionLevel: "L" }),
+        await QRCode.toDataURL(linkFor(r.secret, r.proof, r.amount), { width: 336, margin: 0, errorCorrectionLevel: "L" }),
       ])
     )
       .then((entries) => alive && setCardQrs(Object.fromEntries(entries)))
@@ -251,26 +280,61 @@ export default function CampaignStudio({ guardianKeys, setGuardianKeys, wallet, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  /** Publishes a campaign's recipient list again, under the number it ended up with. */
-  async function publishList(entry, onHash) {
-    const { round, guardianNonce } = await loadCampaign(entry.id);
-    const fixed = { ...entry, round: round + 1, needsList: false };
-    const { merkleRoot } = rosterOf(fixed);
-    const digest = computeGuardianDigest({
-      vaultAddress: DEPLOYED.vaultAddress,
-      campaignId: entry.id,
-      nonce: guardianNonce,
-      actionHash: solidityPackedKeccak256(["string", "bytes32"], ["ADVANCE_ROUND", merkleRoot]),
-    });
-    await send({
-      contract: "vault",
-      call: "guardianAdvanceRound",
-      args: [entry.id, merkleRoot, await signPair(guardianKeys.ml, [0, 1], digest, signMLDSA65)],
-      wallet,
-      onHash,
-    });
+  /**
+   * Opens a new round for a campaign. With its keys in this browser it happens now. Otherwise this
+   * saves the new list and a link for the guardians to approve, and returns false.
+   */
+  async function startRound(entry, csv, onHash) {
+    const state = await loadCampaign(entry.id);
+    const list = { csv, salt: hexlify(randomBytes(16)), round: state.round + 1, format: ROSTER_FORMAT };
+    const fixed = { ...entry, ...list, next: undefined, needsList: false };
+    let root = ZeroHash;
+    if (entry.mode === "private-merkle") {
+      const made = rosterOf(fixed);
+      if (!made.totalCount) throw new Error(t("Paste a list below to see your recipients here."));
+      if (!made.amountsOk) throw new Error(t("Give everyone on the list an amount above 0."));
+      root = made.merkleRoot;
+    }
+    const action = guardianAction("round", root);
+    const ask = { campaignId: entry.id, nonce: state.guardianNonce, ...action };
+    if (!guardianKeys?.ml.every((key) => state.mlDsaGuardians.includes(key.fingerprint)) || guardianKeys.ml.length < 2) {
+      keep({ ...entry, next: { ...list, root, link: askLink(origin, ask) } });
+      return false;
+    }
+    if (!wallet) throw new Error(t("Connect a wallet to do this."));
+    const sigs = await signPair(guardianKeys.ml, [0, 1], askDigest(ask), signMLDSA65);
+    // Kept before it's sent, so the new codes survive if the page closes first.
+    saveCampaign({ ...entry, next: { ...list, root, link: askLink(origin, ask) } });
+    let sent = false;
+    try {
+      await send({
+        contract: "vault",
+        call: action.call,
+        args: [entry.id, ...action.args, sigs],
+        wallet,
+        onHash: (h) => ((sent = true), onHash(h)),
+      });
+    } catch (err) {
+      if (!sent || err.code === "REVERTED") saveCampaign(entry);
+      throw err;
+    }
     keep(fixed);
+    if (!entry.needsList) toast(t("The new round is open"));
+    states.reload();
+    return true;
   }
+
+  // A round the guardians approved elsewhere has started once the vault holds its list.
+  useEffect(() => {
+    for (const entry of mineList.filter((c) => c.next)) {
+      const state = states.data?.[entry.id];
+      if (!state || state.failed) continue;
+      const { root, link, ...list } = entry.next;
+      if (state.round === list.round && state.merkleRoot === root) keep({ ...entry, ...list, next: undefined, needsList: false });
+      else if (state.round >= list.round) keep({ ...entry, next: undefined });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [states.data]);
 
   async function handleLaunch() {
     setStatus(null);
@@ -281,14 +345,17 @@ export default function CampaignStudio({ guardianKeys, setGuardianKeys, wallet, 
     try {
       // Read once more: the balance may have changed since the form was filled in.
       const token = isToken ? await loadToken(assetAddress, wallet.address) : await assetInfo(assetAddress);
-      const each = parseAmount(voucherAmount, token.decimals);
+      let each = byPerson ? 1n : parseAmount(voucherAmount, token.decimals);
       if (!each) throw new Error(t("Enter an amount above 0."));
 
       // Recipient codes depend on the campaign number, so this works from the next one.
       const expectedId = await read.vault.nextCampaignId();
       const salt = hexlify(randomBytes(16));
-      const list = isPrivate ? parseAndAuditRoster(rosterCsv, expectedId, 1, salt) : null;
-      const funding = each * BigInt(list ? list.totalCount : vouchers);
+      const list = isPrivate
+        ? parseAndAuditRoster(rosterCsv, expectedId, 1, salt, ROSTER_FORMAT, byPerson ? token.decimals : null)
+        : null;
+      if (byPerson) each = smallest(list);
+      const funding = byPerson ? list.totalAmount : each * BigInt(list ? list.totalCount : vouchers);
       if (isToken && token.balance < funding) throw new Error(t("Your wallet doesn't have enough {token}.", { token: token.symbol }));
 
       if (assetAddress !== ZeroAddress) {
@@ -308,12 +375,17 @@ export default function CampaignStudio({ guardianKeys, setGuardianKeys, wallet, 
         csv: isPrivate ? rosterCsv : "",
         salt,
         format: ROSTER_FORMAT,
+        varied: byPerson,
+        decimals: token.decimals,
         at: Date.now(),
       };
+      // Version 2 refuses the launch if someone else took the number first, so nothing is spent.
+      const exact = canVary;
       const { receipt } = await send({
         contract: "vault",
-        call: "createCampaign",
+        call: exact ? "createCampaignAs" : "createCampaign",
         args: [
+          ...(exact ? [expectedId] : []),
           {
             title: entry.title,
             asset: assetAddress,
@@ -322,8 +394,8 @@ export default function CampaignStudio({ guardianKeys, setGuardianKeys, wallet, 
             openMerchants: merchantPolicy === "open",
             merkleRoot: list ? list.merkleRoot : ZeroHash,
             accessCodeHash: entry.code ? keccak256(toUtf8Bytes(entry.code)) : ZeroHash,
-            mlDsaGuardians: guardianKeys.ml.map((key) => key.fingerprint),
-            slhDsaColdGuardians: guardianKeys.slh.map((key) => key.fingerprint),
+            mlDsaGuardians: team.ml,
+            slhDsaColdGuardians: team.slh,
             initialMerchants: merchantPolicy === "open" ? [] : shopList,
             initialFunding: funding,
           },
@@ -369,9 +441,10 @@ export default function CampaignStudio({ guardianKeys, setGuardianKeys, wallet, 
   }
 
   const handlePublish = (entry) =>
-    forRow(entry.id, t("The recipient list is published"), (onHash) => {
-      if (!guardianKeys) throw new Error(t("Open this campaign's key file on the Guardians page first."));
-      return publishList(entry, onHash);
+    forRow(entry.id, t("The recipient list is published"), async (onHash) => {
+      if (!(await startRound(entry, entry.csv, onHash))) {
+        throw new Error(t("Two guardians have to approve it. Open the campaign below to copy a link for them."));
+      }
     });
 
   const handleRefund = (id) =>
@@ -381,7 +454,7 @@ export default function CampaignStudio({ guardianKeys, setGuardianKeys, wallet, 
 
   /** Every private link in one file, for sending out with a mail merge. */
   function handleSaveLinks() {
-    const rows = roster.recipients.map((r) => [r.name, r.refId, r.contact, linkFor(r.secret, r.proof)]);
+    const rows = roster.recipients.map((r) => [r.name, r.refId, r.contact, linkFor(r.secret, r.proof, r.amount)]);
     download(toCsv([["name", "id", "contact", "link"], ...rows]), "text/csv;charset=utf-8", `sigilpay-campaign-${active?.id ?? "demo"}-links.csv`);
   }
 
@@ -456,10 +529,11 @@ export default function CampaignStudio({ guardianKeys, setGuardianKeys, wallet, 
                     <p>
                       {t("No. {number}", { number: c.id })}
                       {state &&
-                        ` · ${t("{claimed} claimed, {left} left", {
-                          claimed: state.claimCount,
-                          left: state.vouchersLeft,
-                        })} · ${dateText(state.expiresAt)}`}
+                        ` · ${
+                          c.varied
+                            ? t("{count} claimed", { count: state.claimCount })
+                            : t("{claimed} claimed, {left} left", { claimed: state.claimCount, left: state.vouchersLeft })
+                        } · ${dateText(state.expiresAt)}`}
                     </p>
                     {c.needsList && !pending?.busy && (
                       <p>{t("The codes don't work yet. Two guardian keys have to publish the recipient list.")}</p>
@@ -536,10 +610,27 @@ export default function CampaignStudio({ guardianKeys, setGuardianKeys, wallet, 
                     <option value="CUSTOM">{t("Another ERC-20 token")}</option>
                   </select>
                 </Field>
-                <Field label={t("Each voucher")} error={each > 0n ? "" : t("Enter an amount above 0.")}>
-                  <input className="input" inputMode="decimal" value={voucherAmount} onChange={(e) => setVoucherAmount(e.target.value)} />
-                </Field>
+                {!byPerson && (
+                  <Field label={t("Each voucher")} error={each > 0n ? "" : t("Enter an amount above 0.")}>
+                    <input className="input" inputMode="decimal" value={voucherAmount} onChange={(e) => setVoucherAmount(e.target.value)} />
+                  </Field>
+                )}
               </div>
+              {isPrivate && canVary && (
+                <label className="check-row">
+                  <input
+                    type="checkbox"
+                    checked={varied}
+                    onChange={(e) => {
+                      setVaried(e.target.checked);
+                      if (rosterCsv === SAMPLE_ROSTER || rosterCsv === SAMPLE_AMOUNTS) {
+                        setRosterCsv(e.target.checked ? SAMPLE_AMOUNTS : SAMPLE_ROSTER);
+                      }
+                    }}
+                  />
+                  <span>{t("Give each person their own amount")}</span>
+                </label>
+              )}
               {asset === "CUSTOM" && (
                 <Field label={t("Token address")} error={tokenOk || !tokenAddress ? "" : t("That isn't a valid address.")}>
                   <input
@@ -680,6 +771,7 @@ export default function CampaignStudio({ guardianKeys, setGuardianKeys, wallet, 
                         <th>{t("Name")}</th>
                         <th>{t("ID")}</th>
                         <th>{t("Contact")}</th>
+                        {byPerson && <th>{t("Amount")}</th>}
                       </tr>
                     </thead>
                     <tbody>
@@ -693,6 +785,7 @@ export default function CampaignStudio({ guardianKeys, setGuardianKeys, wallet, 
                           </td>
                           <td>{r.refId}</td>
                           <td>{r.contact}</td>
+                          {byPerson && <td>{r.amount > 0n ? amountText(r.amount, decimals, 8) : "–"}</td>}
                         </tr>
                       ))}
                     </tbody>
@@ -701,7 +794,7 @@ export default function CampaignStudio({ guardianKeys, setGuardianKeys, wallet, 
               ) : (
                 <p className="empty">{t("Paste a list below to see your recipients here.")}</p>
               )}
-              <Field label={t("Edit the list")} hint={t("One person per line: name, ID, contact.")}>
+              <Field label={t("Edit the list")} hint={byPerson ? t("One person per line: name, ID, contact, amount.") : t("One person per line: name, ID, contact.")}>
                 <textarea
                   className="input code"
                   rows={5}
@@ -787,13 +880,13 @@ export default function CampaignStudio({ guardianKeys, setGuardianKeys, wallet, 
                 )}
                 <div>
                   <strong className="card-value">
-                    {shownAmount || "0"} {symbol}
+                    {r.amount > 0n ? amountText(r.amount, active?.decimals ?? decimals, 8) : shownAmount || "0"} {symbol}
                   </strong>
                   <span>{r.name}</span>
                   <span className="hash">{r.secret}</span>
                 </div>
                 <div className="card-copy">
-                  <CopyButton text={linkFor(r.secret, r.proof)} label={t("Copy link")} />
+                  <CopyButton text={linkFor(r.secret, r.proof, r.amount)} label={t("Copy link")} />
                 </div>
               </article>
             ))}
@@ -811,13 +904,49 @@ export default function CampaignStudio({ guardianKeys, setGuardianKeys, wallet, 
           <SectionHead
             title={t("Guardian keys")}
             action={
-              <Button small icon={KeyRound} busy={guardiansBusy} disabled={!!step} onClick={handleGenerateGuardians}>
-                {guardiansBusy ? t("Creating keys") : guardianKeys ? t("Create new keys") : t("Create six keys")}
-              </Button>
+              teamMode === "mine" && (
+                <Button small icon={KeyRound} busy={guardiansBusy} disabled={!!step} onClick={handleGenerateGuardians}>
+                  {guardiansBusy ? t("Creating keys") : guardianKeys ? t("Create new keys") : t("Create six keys")}
+                </Button>
+              )
             }
           >
             {t("Everyday keys run the campaign. Cold keys can freeze it. Each action needs two of three.")}
           </SectionHead>
+          {LIVE && (
+            <Segmented
+              label={t("Who holds the keys")}
+              value={teamMode}
+              onChange={setTeamMode}
+              options={[
+                { value: "mine", label: t("I hold all six") },
+                { value: "codes", label: t("Three people") },
+              ]}
+            />
+          )}
+          {teamMode === "codes" ? (
+            <div className="panel">
+              <p className="panel-lead">
+                {t("Each guardian makes their own keys on the Guardians page and sends you their code. No one person can then run or freeze the campaign alone.")}
+              </p>
+              {teamCodes.map((value, i) => (
+                <Field
+                  key={i}
+                  label={t("Code from guardian {number}", { number: i + 1 })}
+                  error={value.trim() && !readGuardianCode(value) ? t("That code is incomplete or has a typo.") : ""}
+                >
+                  <input
+                    className="input code"
+                    placeholder="SIGIL-…"
+                    spellCheck="false"
+                    value={value}
+                    onChange={(e) => setTeamCodes((prev) => prev.map((old, n) => (n === i ? e.target.value : old)))}
+                  />
+                </Field>
+              ))}
+              {teamCodes.every(readGuardianCode) && !team && <p className="care-note is-bad">{t("Two of these codes are the same. Each has to come from a different person.")}</p>}
+            </div>
+          ) : (
           <div className="split">
             {KEY_SETS.map((set) => {
               const keys = guardianKeys?.[set.from];
@@ -836,7 +965,8 @@ export default function CampaignStudio({ guardianKeys, setGuardianKeys, wallet, 
               );
             })}
           </div>
-          {guardianKeys && (
+          )}
+          {teamMode === "mine" && guardianKeys && (
             <div className="actions keys-save">
               <Button small icon={Download} onClick={handleSaveKeys}>
                 {keysSaved ? t("Save the key file again") : t("Save the key file")}
@@ -864,7 +994,7 @@ export default function CampaignStudio({ guardianKeys, setGuardianKeys, wallet, 
                 variant="primary"
                 icon={Rocket}
                 busy={!!step}
-                disabled={!!step || !draftOk || !guardianKeys || !keysSaved}
+                disabled={!!step || !draftOk || !team}
                 onClick={handleLaunch}
               >
                 {step || t("Fund and launch")}
@@ -875,13 +1005,26 @@ export default function CampaignStudio({ guardianKeys, setGuardianKeys, wallet, 
               </Button>
             )}
           </div>
-          {wallet && !step && (!guardianKeys || !keysSaved) && (
+          {wallet && !step && !draftRoster.amountsOk && <p className="care-note">{t("Give everyone on the list an amount above 0.")}</p>}
+          {wallet && !step && !team && (
             <p className="care-note">
-              {guardianKeys ? t("Save the guardian key file first.") : t("Create the guardian keys first.")}
+              {teamMode === "codes" ? t("Add the codes of three guardians first.") : guardianKeys ? t("Save the guardian key file first.") : t("Create the guardian keys first.")}
             </p>
           )}
           <TxNotice status={status?.done ? null : status} failTitle={t("The campaign wasn't created")} />
         </section>
+      )}
+      {active && states.data?.[active.id] && !states.data[active.id].failed && (
+        <CampaignInsights
+          key={`${active.id}-${active.round}-${Boolean(active.next)}`}
+          entry={active}
+          state={states.data[active.id]}
+          roster={liveRoster}
+          wallet={wallet}
+          onConnectWallet={onConnectWallet}
+          onNewRound={startRound}
+          onChanged={states.reload}
+        />
       )}
       {active && status?.done && (
         <section className="section">

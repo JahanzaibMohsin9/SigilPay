@@ -21,12 +21,19 @@ import {SigilPassSBT} from "./SigilPassSBT.sol";
  *    totalFunded == unclaimedBalance + totalHeldInVouchers + totalPaidToMerchants + totalFeesCollected + totalRefunded
  */
 contract SigilVault {
+    /// @notice Lets apps tell this vault from the first deployment, which has no version.
+    uint256 public constant VERSION = 2;
+    /// @notice A bill signed with this nonce can settle in any order. Its bill number still stops
+    ///         it from being paid twice.
+    uint64 public constant ANY_ORDER = type(uint64).max;
     uint256 public constant MAX_FEE_BPS = 500; // Hard cap: 5.00%
     uint256 public constant BPS_DENOMINATOR = 10_000;
     /// @notice Keeps `refundExpired` affordable. Existing sponsors can always add more.
     uint256 public constant MAX_SPONSORS = 100;
     /// @dev Enough for a smart wallet to receive OKB, too little to use up the refund's gas.
     uint256 private constant REFUND_CALL_GAS = 50_000;
+    /// @dev More than one bill ever needs. See `settleBills`.
+    uint256 private constant GAS_PER_BILL = 300_000;
 
     SigilPassSBT public immutable sbt;
     address public immutable feeTreasury;
@@ -103,7 +110,7 @@ contract SigilVault {
         address merchant;
         uint256 amount;
         bytes32 billId;
-        uint64 nonce;
+        uint64 nonce; // the voucher's next nonce, or ANY_ORDER
         uint64 deadline;
         bytes mlDsaPubKey;
         bytes mlDsaSig;
@@ -160,6 +167,10 @@ contract SigilVault {
         uint256 protocolFee,
         bool viaSpendingPass
     );
+    event BillSkipped(bytes32 indexed voucherId, bytes32 indexed billId, bytes4 reason);
+    event VoucherRecovered(
+        uint256 indexed campaignId, bytes32 indexed fromVoucherId, bytes32 indexed toVoucherId, uint256 amount
+    );
     event SpendingPassGranted(
         bytes32 indexed voucherId,
         bytes32 indexed passId,
@@ -215,6 +226,10 @@ contract SigilVault {
     error UnexpectedMsgValue();
     error NotAToken();
     error TooManySponsors();
+    error CampaignNumberTaken();
+    error NotEnoughGas();
+    error OnlySelf();
+    error KeyNotReplaced();
 
     modifier nonReentrant() {
         if (_reentrancyLock != 1) revert Reentrancy();
@@ -241,6 +256,18 @@ contract SigilVault {
 
     function getCampaignSponsors(uint256 campaignId) external view returns (address[] memory) {
         return _campaignSponsors[campaignId];
+    }
+
+    /// @notice What a key holds in `count` campaigns, starting at `firstId`. Saves apps one read each.
+    function vouchersOfKey(bytes32 mlDsaKeyHash, uint256 firstId, uint256 count)
+        external
+        view
+        returns (Voucher[] memory list)
+    {
+        list = new Voucher[](count);
+        for (uint256 i = 0; i < count; i++) {
+            list[i] = vouchers[computeVoucherId(firstId + i, mlDsaKeyHash)];
+        }
     }
 
     function checkAccountingInvariant(uint256 campaignId) external view returns (bool ok, uint256 lhs, uint256 rhs) {
@@ -424,6 +451,22 @@ contract SigilVault {
         nonReentrant
         returns (uint256 campaignId)
     {
+        return _create(p);
+    }
+
+    /// @notice Creates a campaign only if it gets the number `expectedId`. Private claim codes depend
+    ///         on the number, so this stops a campaign from launching with codes that don't work.
+    function createCampaignAs(uint256 expectedId, CreateCampaignParams calldata p)
+        external
+        payable
+        nonReentrant
+        returns (uint256)
+    {
+        if (nextCampaignId != expectedId) revert CampaignNumberTaken();
+        return _create(p);
+    }
+
+    function _create(CreateCampaignParams calldata p) internal returns (uint256 campaignId) {
         if (p.voucherAmount == 0) revert InvalidAmount();
         if (p.expiresAt <= block.timestamp) revert InvalidExpiry();
         // A call to an address with no code succeeds, so a missing token would look like a funded pool.
@@ -501,11 +544,6 @@ contract SigilVault {
     ) external nonReentrant returns (bytes32 voucherId) {
         Campaign storage c = _campaigns[campaignId];
         if (c.id == 0) revert CampaignNotFound();
-        if (c.frozen) revert CampaignFrozen();
-        if (block.timestamp >= c.expiresAt) revert CampaignExpired();
-        if (owner == address(0)) revert ZeroAddress();
-        if (c.unclaimedBalance < c.voucherAmount) revert InsufficientPoolBalance();
-
         bytes32 keyHash = XLayerPQ.keyFingerprint(mlDsaPubKey);
 
         // Enforce eligibility mode
@@ -524,8 +562,46 @@ contract SigilVault {
                 }
             }
         }
+        return _claim(c, keyHash, nullifier, c.voucherAmount, owner, mlDsaPubKey, mlDsaSig);
+    }
 
+    /// @notice Claims from a private list that gives each person their own amount. The amount is part
+    ///         of the list, so nobody can claim more than the creator set for them.
+    function claimAmount(
+        uint256 campaignId,
+        bytes32 nullifier,
+        bytes32[] calldata merkleProof,
+        uint256 amount,
+        address owner,
+        bytes calldata mlDsaPubKey,
+        bytes calldata mlDsaSig
+    ) external nonReentrant returns (bytes32 voucherId) {
+        Campaign storage c = _campaigns[campaignId];
+        if (c.id == 0) revert CampaignNotFound();
+        if (amount == 0) revert InvalidAmount();
+        // 100 bytes, where a fixed-amount leaf has 68 and a tree node 64, so none can pass for another.
+        bytes32 leaf = keccak256(abi.encodePacked(campaignId, c.round, nullifier, amount));
+        if (c.merkleRoot == bytes32(0) || !MerkleProofLib.verify(merkleProof, c.merkleRoot, leaf)) {
+            revert InvalidMerkleProof();
+        }
+        return _claim(c, XLayerPQ.keyFingerprint(mlDsaPubKey), nullifier, amount, owner, mlDsaPubKey, mlDsaSig);
+    }
+
+    function _claim(
+        Campaign storage c,
+        bytes32 keyHash,
+        bytes32 nullifier,
+        uint256 amount,
+        address owner,
+        bytes calldata mlDsaPubKey,
+        bytes calldata mlDsaSig
+    ) internal returns (bytes32 voucherId) {
+        uint256 campaignId = c.id;
+        if (c.frozen) revert CampaignFrozen();
+        if (block.timestamp >= c.expiresAt) revert CampaignExpired();
+        if (owner == address(0)) revert ZeroAddress();
         if (nullifierUsed[campaignId][nullifier]) revert NullifierAlreadyUsed();
+        if (c.unclaimedBalance < amount) revert InsufficientPoolBalance();
 
         // Verify FIPS 204 ML-DSA-65 signature via X Layer native precompile
         bytes32 digest = claimDigest(campaignId, c.round, nullifier, keyHash, owner);
@@ -534,30 +610,61 @@ contract SigilVault {
         }
 
         nullifierUsed[campaignId][nullifier] = true;
-        c.unclaimedBalance -= c.voucherAmount;
-        c.totalHeldInVouchers += c.voucherAmount;
+        c.unclaimedBalance -= amount;
+        c.totalHeldInVouchers += amount;
         c.claimCount += 1;
 
-        voucherId = computeVoucherId(campaignId, keyHash);
-        Voucher storage v = vouchers[voucherId];
-        if (!v.active && !v.cancelled) {
-            v.campaignId = campaignId;
-            v.mlDsaKeyHash = keyHash;
-            v.owner = owner;
-            v.active = true;
-        } else if (v.cancelled) {
-            // Re-activate on new round claim
-            v.cancelled = false;
-            v.active = true;
-            v.owner = owner;
-        }
-        v.balance += c.voucherAmount;
+        voucherId = _addToVoucher(campaignId, keyHash, owner, amount);
 
         // Auto-mint or update soulbound SigilPass PQ SBT
         sbt.mintFromVault(owner, keyHash, SigilPassSBT.Tier.CITIZEN);
         sbt.recordVerifiedTx(keyHash);
 
-        emit VoucherClaimed(campaignId, voucherId, keyHash, owner, c.voucherAmount, c.round);
+        emit VoucherClaimed(campaignId, voucherId, keyHash, owner, amount, c.round);
+    }
+
+    /// @dev Opens the key's voucher in this campaign if it has none, or if it was closed before.
+    function _addToVoucher(uint256 campaignId, bytes32 keyHash, address owner, uint256 amount)
+        internal
+        returns (bytes32 voucherId)
+    {
+        voucherId = computeVoucherId(campaignId, keyHash);
+        Voucher storage v = vouchers[voucherId];
+        if (!v.active) {
+            v.campaignId = campaignId;
+            v.mlDsaKeyHash = keyHash;
+            v.owner = owner;
+            v.active = true;
+            v.cancelled = false;
+        }
+        v.balance += amount;
+    }
+
+    /**
+     * @notice Moves vouchers from a key that was replaced with a paper backup to the key that
+     *         replaced it. Anyone can send this, because the SigilPass contract says which key that
+     *         is. Spending passes the old key gave out stop working.
+     * @return moved What was moved, in each campaign's own token.
+     */
+    function recoverVouchers(bytes32 oldKeyHash, uint256[] calldata campaignIds)
+        external
+        nonReentrant
+        returns (uint256[] memory moved)
+    {
+        bytes32 newKeyHash = sbt.currentKey(oldKeyHash);
+        if (newKeyHash == oldKeyHash) revert KeyNotReplaced();
+        moved = new uint256[](campaignIds.length);
+        for (uint256 i = 0; i < campaignIds.length; i++) {
+            bytes32 fromId = computeVoucherId(campaignIds[i], oldKeyHash);
+            Voucher storage from = vouchers[fromId];
+            uint256 amount = from.balance;
+            if (!from.active || amount == 0) continue;
+            from.balance = 0;
+            from.active = false;
+            moved[i] = amount;
+            bytes32 toId = _addToVoucher(campaignIds[i], newKeyHash, from.owner, amount);
+            emit VoucherRecovered(campaignIds[i], fromId, toId, amount);
+        }
     }
 
     // ---- Merchant Checkout & Offline QR Batch Settlement (ML-DSA-65) ----
@@ -566,7 +673,7 @@ contract SigilVault {
         _processRedeem(req);
     }
 
-    /// @notice Batch-settles multiple offline PQ-signed QR bills collected during network outages.
+    /// @notice Settles several bills, or none of them if any one is refused.
     function batchRedeemVouchers(RedeemRequest[] calldata reqs) external nonReentrant {
         uint256 len = reqs.length;
         for (uint256 i = 0; i < len; ) {
@@ -575,6 +682,30 @@ contract SigilVault {
                 ++i;
             }
         }
+    }
+
+    /**
+     * @notice Settles every bill that can be paid and skips the rest, so one customer who has already
+     *         spent their voucher can't hold up a shop's whole day of offline bills.
+     * @return paid Which bills were paid. `BillSkipped` says why each of the others wasn't.
+     */
+    function settleBills(RedeemRequest[] calldata reqs) external nonReentrant returns (bool[] memory paid) {
+        paid = new bool[](reqs.length);
+        for (uint256 i = 0; i < reqs.length; i++) {
+            // Without this, too little gas would make a good bill look like one that was refused.
+            if (gasleft() < GAS_PER_BILL) revert NotEnoughGas();
+            try this.settleOne(reqs[i]) {
+                paid[i] = true;
+            } catch (bytes memory reason) {
+                emit BillSkipped(reqs[i].voucherId, reqs[i].billId, bytes4(reason));
+            }
+        }
+    }
+
+    /// @dev Only for `settleBills`, which needs a call of its own to undo a refused bill.
+    function settleOne(RedeemRequest calldata req) external {
+        if (msg.sender != address(this)) revert OnlySelf();
+        _processRedeem(req);
     }
 
     function _processRedeem(RedeemRequest calldata req) internal {
@@ -590,7 +721,8 @@ contract SigilVault {
         if (req.amount == 0) revert InvalidAmount();
         if (req.amount > v.balance) revert InsufficientVoucherBalance();
         if (block.timestamp > req.deadline) revert BillExpired();
-        if (req.nonce != v.nonce) revert InvalidNonce();
+        bool inOrder = req.nonce != ANY_ORDER;
+        if (inOrder && req.nonce != v.nonce) revert InvalidNonce();
         if (billSettled[req.voucherId][req.billId]) revert BillAlreadySettled();
 
         if (XLayerPQ.keyFingerprint(req.mlDsaPubKey) != v.mlDsaKeyHash) {
@@ -610,7 +742,7 @@ contract SigilVault {
         }
 
         billSettled[req.voucherId][req.billId] = true;
-        v.nonce += 1;
+        if (inOrder) v.nonce += 1;
         v.balance -= req.amount;
         _settlePayout(c, req.voucherId, req.merchant, req.billId, req.amount, v.mlDsaKeyHash, false);
     }

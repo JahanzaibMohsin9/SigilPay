@@ -1,6 +1,6 @@
 {
   "name": "sigilpay",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "description": "Post-quantum programmable vouchers, private community drops, and instant merchant settlement on X Layer Mainnet.",
@@ -13,12 +13,14 @@
     "web:dev": "npm --prefix web run dev",
     "web:build": "npm --prefix web run build",
     "web:test": "npm --prefix web run test",
+    "agent:test": "node --test agent/agent.test.mjs",
     "start": "npm --prefix web run dev",
     "local-chain": "node scripts/local-chain.mjs",
     "dry-run": "npm run contracts:build --silent && node scripts/dry-run.mjs",
     "relayer:new": "node scripts/new-relayer.mjs",
     "deploy:mainnet": "node --env-file=.env scripts/deploy-mainnet.mjs",
     "proof:mainnet": "node --env-file=.env scripts/mainnet-proof-run.mjs",
+    "release": "node --env-file=.env scripts/release.mjs",
     "vercel:env": "node --env-file=.env scripts/push-env.mjs"
   },
   "dependencies": {

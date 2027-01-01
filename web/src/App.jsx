@@ -1,20 +1,27 @@
-import React, { useEffect, useRef, useState } from "react";
-import { ChartNoAxesColumn, LayoutDashboard, Megaphone, ShieldCheck, Store, Ticket, Wallet } from "lucide-react";
+import React, { Suspense, lazy, useEffect, useRef, useState } from "react";
+import { ChartNoAxesColumn, LayoutDashboard, Megaphone, QrCode, ShieldCheck, Store, Ticket, Wallet } from "lucide-react";
 import { IDENTITY_KEY, loadOrCreateBrowserIdentity } from "./lib/pq.js";
 import { applyLang, k, setLang, t } from "./lib/i18n.js";
 import { useLang } from "./lib/useLang.js";
 import { accountsMoved, chainMoved, connectWallet, fetchNetworkStatus, shortAddr } from "./lib/xlayer.js";
 import { Button, ErrorBoundary, ToastProvider, friendlyError, useToast } from "./components/ui.jsx";
 import LiveSimulator from "./components/LiveSimulator.jsx";
-import ClaimAndSBT from "./components/ClaimAndSBT.jsx";
-import CampaignStudio from "./components/CampaignStudio.jsx";
-import MerchantTill from "./components/MerchantTill.jsx";
-import GuardianConsole from "./components/GuardianConsole.jsx";
-import AuditReport from "./components/AuditReport.jsx";
+
+// The first screen loads at once. The others are fetched when opened, and right after it's ready.
+const SCREENS = {
+  claim: () => import("./components/ClaimAndSBT.jsx"),
+  pay: () => import("./components/PayScreen.jsx"),
+  studio: () => import("./components/CampaignStudio.jsx"),
+  till: () => import("./components/MerchantTill.jsx"),
+  guardians: () => import("./components/GuardianConsole.jsx"),
+  audit: () => import("./components/AuditReport.jsx"),
+};
+const [ClaimAndSBT, PayScreen, CampaignStudio, MerchantTill, GuardianConsole, AuditReport] = Object.values(SCREENS).map((load) => lazy(load));
 
 const TABS = [
   { id: "overview", label: k("Overview"), icon: LayoutDashboard },
   { id: "claim", label: k("Claim"), icon: Ticket },
+  { id: "pay", label: k("Pay"), icon: QrCode },
   { id: "studio", label: k("Studio"), icon: Megaphone },
   { id: "till", label: k("Till"), icon: Store },
   { id: "guardians", label: k("Guardians"), icon: ShieldCheck },
@@ -95,6 +102,12 @@ function Shell() {
     };
   }, [wallet]);
 
+  // Fetched early, so switching screens is instant and works with no connection.
+  useEffect(() => {
+    const timer = setTimeout(() => Object.values(SCREENS).forEach((load) => load().catch(() => {})), 2500);
+    return () => clearTimeout(timer);
+  }, []);
+
   function show(id) {
     setTab(id);
     setOpened((prev) => (prev.has(id) ? prev : new Set(prev).add(id)));
@@ -127,9 +140,10 @@ function Shell() {
   const shared = { wallet, onConnectWallet: handleConnect };
   const screens = {
     overview: <LiveSimulator identity={identity} onNavigate={navigate} />,
-    claim: <ClaimAndSBT identity={identity} setIdentity={setIdentity} {...shared} />,
+    claim: <ClaimAndSBT identity={identity} setIdentity={setIdentity} onNavigate={navigate} {...shared} />,
+    pay: <PayScreen identity={identity} onNavigate={navigate} visible={tab === "pay"} {...shared} />,
     studio: <CampaignStudio guardianKeys={guardianKeys} setGuardianKeys={setGuardianKeys} {...shared} />,
-    till: <MerchantTill identity={identity} wallet={wallet} />,
+    till: <MerchantTill identity={identity} wallet={wallet} visible={tab === "till"} />,
     guardians: <GuardianConsole guardianKeys={guardianKeys} setGuardianKeys={setGuardianKeys} {...shared} />,
     audit: <AuditReport />,
   };
@@ -187,7 +201,9 @@ function Shell() {
       <main id="main" ref={mainRef} tabIndex={-1}>
         {TABS.filter((item) => opened.has(item.id)).map((item) => (
           <div key={item.id} hidden={item.id !== tab}>
-            <ErrorBoundary>{screens[item.id]}</ErrorBoundary>
+            <ErrorBoundary>
+              <Suspense fallback={<div className="page page-loading" role="status" aria-label={t("Loading")} />}>{screens[item.id]}</Suspense>
+            </ErrorBoundary>
           </div>
         ))}
       </main>

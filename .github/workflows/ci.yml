@@ -53,5 +53,7 @@ jobs:
           node-version: "22"
       - name: Install Root Dependencies
         run: npm ci
+      - name: Test the Agent Payment Tool
+        run: npm run agent:test
       - name: Probe Live X Layer Mainnet PQ Precompiles
         run: npm run probe:pq

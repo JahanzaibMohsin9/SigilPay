@@ -6,11 +6,15 @@ import {
   SIGIL_SBT_ABI,
   SIGIL_VAULT_ABI,
   computeClaimDigest,
+  computeGrantPassDigest,
   computeLinkWalletDigest,
   computeOpenDropNullifier,
+  computePassRedeemDigest,
   computeRedeemDigest,
+  computeRevokePassDigest,
   computeRotateKeyDigest,
   computeSbtMintDigest,
+  computeSetRecoveryDigest,
   computeVoucherId,
 } from "../src/lib/contracts.js";
 import { ALLOWED_CALLS, MAX_BATCH, network, relay } from "../server/relay-core.js";
@@ -33,6 +37,10 @@ function setup(overrides = {}) {
     campaignRound: async () => 3n,
     passOfKey: async () => ({ tokenId: 7n, nonce: 2n }),
     passById: async () => ({ mlDsaKeyHash: other.fingerprint, nonce: 4n }),
+    passUses: async () => 3n,
+    voucherNonce: async () => 5n,
+    currentKey: async () => other.fingerprint,
+    call: async () => vault.encodeFunctionResult("settleBills", [[true]]),
     estimateGas: async () => 400_000n,
     funds: async () => ({ gasPrice: 20_000_000n, balance: 10n ** 18n }),
     send: async (to, data) => {
@@ -84,14 +92,21 @@ function bill(nonce, amount = 5n, signedAmount = amount) {
   return { ...req, mlDsaPubKey: user.publicKeyHex, mlDsaSig: signMLDSA65(digest, user.secretKey).signatureHex };
 }
 
-test("Relayer pays for exactly the six agreed calls", () => {
+test("Relayer pays for exactly the agreed calls", () => {
   assert.deepEqual(ALLOWED_CALLS.sort(), [
     "sbt.linkWallet",
     "sbt.mintWithProof",
     "sbt.rotateKeyWithSLHDSA",
+    "sbt.setRecoveryKey",
     "vault.batchRedeemVouchers",
+    "vault.claimAmount",
     "vault.claimVoucher",
+    "vault.grantSpendingPass",
+    "vault.recoverVouchers",
     "vault.redeemVoucher",
+    "vault.redeemWithPass",
+    "vault.revokeSpendingPass",
+    "vault.settleBills",
   ]);
 });
 
@@ -133,6 +148,76 @@ test("Relayer sends a properly signed call of every allowed kind", async () => {
     ])
   );
   assert.equal(sent.length, 6);
+});
+
+const passId = keccak256("0x01");
+const voucherId = computeVoucherId(1, user.fingerprint);
+
+test("Relayer covers spending passes, and checks who signed them", async () => {
+  const { go, sent } = setup();
+  const terms = { voucherId, passKeyHash: other.fingerprint, merchantLimit: owner, maxAmount: 9n, maxUses: 4, expiresAt: 2_000_000_000 };
+  const grant = (signer) => {
+    const { signatureHex } = signMLDSA65(computeGrantPassDigest({ vaultAddress, ...terms, nonce: 5 }), signer.secretKey);
+    return vault.encodeFunctionData("grantSpendingPass", [...Object.values(terms), user.publicKeyHex, signatureHex]);
+  };
+  const revoke = (nonce) => {
+    const { signatureHex } = signMLDSA65(computeRevokePassDigest({ vaultAddress, voucherId, passId, nonce }), user.secretKey);
+    return vault.encodeFunctionData("revokeSpendingPass", [voucherId, passId, user.publicKeyHex, signatureHex]);
+  };
+  const spend = (uses) => {
+    const bill = { passId, merchant: owner, amount: 2n, billId: keccak256("0x02"), deadline: 2_000_000_000 };
+    const { signatureHex } = signMLDSA65(computePassRedeemDigest({ vaultAddress, ...bill, uses }), other.secretKey);
+    return vault.encodeFunctionData("redeemWithPass", [...Object.values(bill), other.publicKeyHex, signatureHex]);
+  };
+  await go(vaultAddress, grant(user));
+  await go(vaultAddress, revoke(5));
+  await go(vaultAddress, spend(3));
+  assert.equal(sent.length, 3);
+  await assert.rejects(go(vaultAddress, grant(other)), code("BAD_SIGNATURE"));
+  await assert.rejects(go(vaultAddress, revoke(4)), code("BAD_SIGNATURE"));
+  await assert.rejects(go(vaultAddress, spend(2)), code("BAD_SIGNATURE"));
+  assert.equal(sent.length, 3);
+});
+
+test("Relayer settles a batch only if the vault would pay at least one bill in it", async () => {
+  const data = vault.encodeFunctionData("settleBills", [[bill(0), bill(1)]]);
+  const good = setup({ chain: { call: async () => vault.encodeFunctionResult("settleBills", [[false, true]]) } });
+  await good.go(vaultAddress, data);
+  assert.equal(good.sent.length, 1);
+
+  const none = setup({ chain: { call: async () => vault.encodeFunctionResult("settleBills", [[false, false]]) } });
+  await assert.rejects(none.go(vaultAddress, data), code("NOTHING_PAID"));
+  await assert.rejects(none.go(vaultAddress, vault.encodeFunctionData("settleBills", [[bill(0, 9n, 5n)]])), code("BAD_SIGNATURE"));
+  assert.equal(none.sent.length, 0);
+});
+
+test("Relayer moves vouchers only for a key that was replaced, and only if there are any", async () => {
+  const data = vault.encodeFunctionData("recoverVouchers", [user.fingerprint, [1, 2]]);
+  const moving = (moved) => async () => vault.encodeFunctionResult("recoverVouchers", [moved]);
+  const good = setup({ chain: { call: moving([0n, 7n]) } });
+  await good.go(vaultAddress, data);
+  assert.equal(good.sent.length, 1);
+
+  const empty = setup({ chain: { call: moving([0n, 0n]) } });
+  await assert.rejects(empty.go(vaultAddress, data), code("NOTHING_PAID"));
+  const same = setup({ chain: { currentKey: async () => user.fingerprint, call: moving([7n]) } });
+  await assert.rejects(same.go(vaultAddress, data), code("KeyNotReplaced"));
+  const many = vault.encodeFunctionData("recoverVouchers", [user.fingerprint, Array(21).fill(1)]);
+  await assert.rejects(good.go(vaultAddress, many), code("BAD_BATCH"));
+});
+
+test("Relayer turns on a paper backup for the pass's own key", async () => {
+  const { go, sent } = setup();
+  const pass = { sbtAddress, tokenId: 7, mlDsaKeyHash: user.fingerprint, recoveryHash: paper.fingerprint };
+  const data = (nonce) =>
+    sbt.encodeFunctionData("setRecoveryKey", [
+      paper.fingerprint,
+      user.publicKeyHex,
+      signMLDSA65(computeSetRecoveryDigest({ ...pass, nonce }), user.secretKey).signatureHex,
+    ]);
+  await go(sbtAddress, data(2));
+  await assert.rejects(go(sbtAddress, data(1)), code("BAD_SIGNATURE"));
+  assert.equal(sent.length, 1);
 });
 
 test("Relayer refuses other contracts, other calls and padded calldata", async () => {

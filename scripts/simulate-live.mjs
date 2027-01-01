@@ -42,7 +42,7 @@ const bill = {
   merchant: DEPLOYED.demoShop,
   amount: campaign.voucherAmount / 5n,
   billId: hexlify(randomBytes(32)),
-  nonce: 0n,
+  nonce: (await sigil.versionOf(vaultAddress)) >= 2 ? sigil.ANY_ORDER : 0n,
   deadline: Math.floor(Date.now() / 1000) + 3600,
 };
 const link = sigil.computeLinkWalletDigest({

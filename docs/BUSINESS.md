@@ -51,17 +51,21 @@ Hosting, support and compliance aren't included.
 
 **DAOs and employers.** Private lists pay contributors without publishing who they are. Only a 32-byte commitment goes onchain.
 
+**People who use AI agents.** An agent can hold a spending pass instead of a card: a fixed total, a set number of uses, an end date and, if you like, a single shop. The vault enforces it, and every payment earns the same 0.5%.
+
 ## Campaign console
 
 The [campaign studio](https://sigilpay-xlayer.vercel.app/?tab=studio) already does what a paying team needs to run a campaign:
 
 - checks a recipient list for duplicates in the browser, so names never leave it
 - pays in OKB, USDT, USDG or any standard ERC-20 on X Layer, with a live balance and approval check
+- gives each person their own amount, or everyone the same
 - limits spending to approved shops, which guardians can add later
-- hands out six guardian keys: three for daily work and three cold ones that can freeze the pool
+- splits control between three people, who each approve from their own device, or gives one person all six keys
+- shows who has claimed and how much has been spent, and can top up the pool or start a new round
 - returns unclaimed money to every sponsor, exact to the last unit
 
-We plan to keep the console free and earn from settlement. Possible paid extras are team accounts, exports for accounting, and a relayer with its own gas budget for each brand. None of those exist yet.
+We plan to keep the console free and earn from settlement. The till already exports its bills as a CSV file. Possible paid extras are team accounts, links to accounting software, and a relayer with its own gas budget for each brand. None of those exist yet.
 
 ## Rollout
 
@@ -73,7 +77,7 @@ The figures to watch are vouchers spent out of vouchers claimed, and how many pa
 
 ## What still has to happen
 
-- A new deployment with the fixes for the [known issues](ARCHITECTURE.md#7-known-issues-in-the-deployed-contracts). Until then the live vault should only hold small amounts.
+- Moving the live site to version 2, if the [README](../README.md#live-on-x-layer-mainnet) says it still runs version 1. Version 1 has [known issues](ARCHITECTURE.md#7-known-issues-in-version-1) and should only hold small amounts.
 - An independent audit before the vault holds significant funds. There hasn't been one.
 - Legal advice on vouchers and stablecoin payments in each market.
 - Shared rate limits for the relayer. Each server counts its own today, so the relayer is kept on a small balance.

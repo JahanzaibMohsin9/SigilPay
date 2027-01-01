@@ -20,15 +20,20 @@ const MULTICALL_ABI = [
   "function aggregate3((address target, bool allowFailure, bytes callData)[] calls) view returns ((bool success, bytes returnData)[])",
 ];
 
-/** Reads many values in one request. Answers come back in order, with null for any that failed. */
-async function readSbt(calls) {
-  const decode = (fn, data) => sbt.decodeFunctionResult(fn, data);
+const CHUNK = 200;
+
+/** Reads many values in few requests. Answers come back in order, with null for any that failed. */
+async function readMany(target, abi, calls) {
+  if (calls.length > CHUNK) {
+    return [...(await readMany(target, abi, calls.slice(0, CHUNK))), ...(await readMany(target, abi, calls.slice(CHUNK)))];
+  }
+  const decode = (fn, data) => abi.decodeFunctionResult(fn, data);
   try {
     const answers = await new Contract(MULTICALL, MULTICALL_ABI, rpc()).aggregate3(
       calls.map(([fn, args]) => ({
-        target: DEPLOYED.sbtAddress,
+        target,
         allowFailure: true,
-        callData: sbt.encodeFunctionData(fn, args),
+        callData: abi.encodeFunctionData(fn, args),
       }))
     );
     return answers.map(({ success, returnData }, i) => (success ? decode(calls[i][0], returnData) : null));
@@ -38,7 +43,7 @@ async function readSbt(calls) {
     for (const [fn, args] of calls) {
       out.push(
         await rpc()
-          .call({ to: DEPLOYED.sbtAddress, data: sbt.encodeFunctionData(fn, args) })
+          .call({ to: target, data: abi.encodeFunctionData(fn, args) })
           .then((data) => decode(fn, data))
           .catch(() => null)
       );
@@ -51,7 +56,7 @@ async function readSbt(calls) {
 export async function loadWall() {
   const total = Number(await read.sbt.totalSupply());
   const ids = Array.from({ length: Math.min(total, WALL_SIZE) }, (_, i) => total - i);
-  const answers = await readSbt(ids.flatMap((id) => [["passData", [id]], ["ownerOf", [id]]]));
+  const answers = await readMany(DEPLOYED.sbtAddress, sbt, ids.flatMap((id) => [["passData", [id]], ["ownerOf", [id]]]));
   const passes = ids
     .map((id, i) => {
       const data = answers[i * 2];
@@ -68,6 +73,12 @@ export async function loadWall() {
     .filter(Boolean);
   if (ids.length && !passes.length) throw new Error("No pass could be read.");
   return { total, passes };
+}
+
+/** Which one-time codes of a private list have been used, in the same order. */
+export async function usedCodes(campaignId, nullifiers) {
+  const answers = await readMany(DEPLOYED.vaultAddress, vault, nullifiers.map((n) => ["nullifierUsed", [campaignId, n]]));
+  return answers.map((a) => a?.[0] ?? null);
 }
 
 // ---- Mint transactions ----
@@ -134,5 +145,49 @@ export function paymentWatcher() {
       next = from;
     }
     return { head: { number: head.number, timestamp: head.timestamp }, payments: seen };
+  };
+}
+
+/** The payments recorded in a list of events, leaving out anything another contract wrote. */
+export function paymentsIn(logs) {
+  return logs.flatMap((log) => {
+    if (log.address.toLowerCase() !== DEPLOYED.vaultAddress.toLowerCase() || log.topics[0] !== REDEEMED) return [];
+    const { args } = vault.parseLog(log);
+    return {
+      billId: args.billId,
+      campaignId: String(args.campaignId),
+      merchant: args.merchant,
+      gross: args.grossAmount,
+      hash: log.transactionHash,
+    };
+  });
+}
+
+/** How far back a till looks for payments it may have missed while it was closed. */
+const TILL_SPANS = 12;
+
+/** Follows payments to one shop from the moment `since`, in seconds. Each call returns the new ones. */
+export function shopWatcher(merchant, since) {
+  let next = 0;
+  const shop = zeroPadValue(merchant, 32);
+  return async () => {
+    const head = await rpc().getBlock("latest");
+    if (!next) next = head.number - Math.max(0, head.timestamp - since) - 10;
+    next = Math.max(0, next, head.number - LOG_SPAN * TILL_SPANS + 1);
+    const found = [];
+    while (next <= head.number) {
+      const to = Math.min(next + LOG_SPAN - 1, head.number);
+      const logs = await rpc().getLogs({
+        address: DEPLOYED.vaultAddress,
+        topics: [REDEEMED, null, null, shop],
+        fromBlock: next,
+        toBlock: to,
+      });
+      found.push(...paymentsIn(logs));
+      next = to + 1;
+    }
+    // Nodes can announce a block a moment before its events, so the last few are read again.
+    next = head.number - 4;
+    return found;
   };
 }

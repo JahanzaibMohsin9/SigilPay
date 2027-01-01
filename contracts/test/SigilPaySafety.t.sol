@@ -252,7 +252,7 @@ contract SigilPaySafetyTest is SafetyBase {
     }
 }
 
-/// @dev Random campaigns, claims, payments, cancellations and refunds in OKB.
+/// @dev Random campaigns, claims, payments, cancellations, key recoveries and refunds in OKB.
 contract VaultHandler is SafetyBase {
     uint256 public campaigns;
     bytes[] internal keys;
@@ -260,6 +260,7 @@ contract VaultHandler is SafetyBase {
     bytes[] internal claimedBy;
     StubbornSponsor public stubborn;
     uint256 internal bills;
+    uint256 public recoveries;
 
     constructor() {
         setUp();
@@ -309,6 +310,48 @@ contract VaultHandler is SafetyBase {
         ) {} catch {}
     }
 
+    /// @dev Sends loose bills that may add up to more than the voucher holds.
+    function payMany(uint256 which, uint96 a, uint96 b) external {
+        if (claimed.length == 0) return;
+        uint256 i = which % claimed.length;
+        SigilVault.RedeemRequest[] memory reqs = new SigilVault.RedeemRequest[](2);
+        for (uint256 n = 0; n < 2; n++) {
+            uint256 amount = bound(n == 0 ? a : b, 1, 2 ether);
+            bytes32 billId = keccak256(abi.encode(++bills));
+            uint64 deadline = uint64(block.timestamp + 1 hours);
+            bytes memory sig =
+                _signMl(claimedBy[i], vault.redeemDigest(claimed[i], grocer, amount, billId, type(uint64).max, deadline));
+            reqs[n] = SigilVault.RedeemRequest(claimed[i], grocer, amount, billId, type(uint64).max, deadline, claimedBy[i], sig);
+        }
+        vault.settleBills(reqs);
+    }
+
+    /// @dev Replaces a key with its paper backup, then moves its vouchers in every campaign.
+    function recover(uint256 who) external {
+        uint256 i = who % keys.length;
+        bytes memory old = keys[i];
+        uint256 tokenId = sbt.tokenOfKeyHash(keccak256(old));
+        if (tokenId == 0) return;
+        bytes memory paper = _makeSlhPk("HANDLER_PAPER");
+        if (sbt.recoveryHashOf(tokenId) == 0) {
+            bytes32 set = sbt.setRecoveryKeyDigest(tokenId, keccak256(paper), sbt.passNonce(tokenId));
+            sbt.setRecoveryKey(keccak256(paper), old, _signMl(old, set));
+        }
+        bytes memory fresh = _makeMlPk(string(abi.encodePacked("R", ++bills)));
+        bytes32 digest = sbt.rotateKeyDigest(tokenId, keccak256(fresh), 0, sbt.passNonce(tokenId));
+        sbt.rotateKeyWithSLHDSA(tokenId, 0, fresh, _signMl(fresh, digest), paper, _signSlh(paper, digest));
+        uint256[] memory ids = new uint256[](campaigns);
+        for (uint256 id = 1; id <= campaigns; id++) ids[id - 1] = id;
+        uint256[] memory moved = vault.recoverVouchers(keccak256(old), ids);
+        keys[i] = fresh;
+        for (uint256 id = 1; id <= campaigns; id++) {
+            if (moved[id - 1] == 0) continue;
+            claimed.push(vault.computeVoucherId(id, keccak256(fresh)));
+            claimedBy.push(fresh);
+            recoveries++;
+        }
+    }
+
     function cancel(uint256 which) external {
         if (claimed.length == 0) return;
         bytes32 vid = claimed[which % claimed.length];
@@ -341,7 +384,7 @@ contract VaultSolvencyTest is SafetyBase {
 
     function setUp() public override {
         handler = new VaultHandler();
-        bytes4[] memory calls = new bytes4[](7);
+        bytes4[] memory calls = new bytes4[](9);
         calls[0] = VaultHandler.create.selector;
         calls[1] = VaultHandler.fund.selector;
         calls[2] = VaultHandler.claim.selector;
@@ -349,8 +392,19 @@ contract VaultSolvencyTest is SafetyBase {
         calls[4] = VaultHandler.cancel.selector;
         calls[5] = VaultHandler.refund.selector;
         calls[6] = VaultHandler.wait.selector;
+        calls[7] = VaultHandler.payMany.selector;
+        calls[8] = VaultHandler.recover.selector;
         targetContract(address(handler));
         targetSelector(FuzzSelector({addr: address(handler), selectors: calls}));
+    }
+
+    /// @dev The random calls only mean something if they can reach the interesting states.
+    function test_HandlerReachesRecovery() public {
+        handler.claim(0, 0);
+        handler.recover(0);
+        handler.payMany(1, 1, type(uint96).max);
+        assertEq(handler.recoveries(), 1);
+        invariant_VaultHoldsExactlyWhatItOwes();
     }
 
     /// forge-config: default.invariant.runs = 64

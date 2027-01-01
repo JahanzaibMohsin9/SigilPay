@@ -57,7 +57,7 @@ Brands, Pump.fun / Web3 token communities, DAOs, and local merchants distribute 
 **SigilPay solves all three natively on X Layer Mainnet:**
 - **Fund** a multi-asset pool (`OKB`, `USDT`, `USDG`, or any X Layer / Pump.fun `ERC-20`) with a private Merkle eligibility list (zero PII onchain) or a viral Telegram/X Post-Quantum Red Packet link.
 - **Claim** with zero wallet friction (browser `ML-DSA-65` key or **OKX Wallet**) verified live by X Layer's **`0x786C...0100`** precompile, automatically minting an onchain SVG **ERC-5192 SigilPass Post-Quantum SBT**.
-- **Spend** at approved merchants online or via **offline QR bills** with 1-click batch settlement (**99.50%** instant merchant payout, **0.50%** commercial protocol fee), or delegate **bounded ML-DSA-65 Spending Passes** to teammates, family, or AI agents.
+- **Spend** at approved merchants online or via **offline QR bills** with 1-click batch settlement (**99.50%** instant merchant payout, **0.50%** commercial protocol fee), or delegate **bounded ML-DSA-65 Spending Passes** to teammates, family, or [AI agents](#let-an-ai-agent-pay).
 - **Defend** every treasury with an **orthogonal 2-of-3 SLH-DSA-SHA2-128s (`0x786C...0101`)** hash-based cold circuit-breaker capable of freezing pools and rotating ML-DSA keys even under a hypothetical lattice break.
 
 ---
@@ -69,7 +69,7 @@ Brands, Pump.fun / Web3 token communities, DAOs, and local merchants distribute 
 | **1. Commercialization & Business Model** | Built-in **0.50% (`50 bps`) settlement fee** on every merchant redemption (`99.50%` instant net payout) + B2B Campaign Studio for brands, DAOs, and Pump.fun creators running anti-dump loyalty vouchers and private contributor payouts. A relayed claim costs about $0.0008 in gas, so a payment covers its own gas from about $0.10. See [`docs/BUSINESS.md`](docs/BUSINESS.md). |
 | **2. User & Onchain Activity** | Zero-setup claim links & Telegram/X Red Packets lower onboarding to 15 seconds, auto-minting a soulbound **SigilPass PQ SBT** that tracks each user's cumulative verified PQ transactions on X Layer Mainnet. |
 | **3. Deep Post-Quantum Integration** | Load-bearing integration of **both** X Layer Mainnet PQ precompiles — **ML-DSA-65 (`...0100`, ~9,006 gas)** for all daily claims, QR bills, passes, and SBT proofs + **SLH-DSA-SHA2-128s (`...0101`, 30,000 gas)** for cold freezes & key rotation — plus **XKO address** formatting (`okx/xlayer-sdk`), **OKX Wallet**, and **ERC-5192 SBTs**. |
-| **4. Completeness & UX** | Full-stack Foundry Solidity contracts (29 unit, fuzz and invariant tests passing), a gas relayer so people can claim without a wallet, wallet linking and paper-backup recovery for every SigilPass, English and Chinese, interactive live mainnet precompile attack simulator, offline QR Merchant Till with batch settlement, Dual-PQ Guardian console, and 1-command `npm run judge` verifier. |
+| **4. Completeness & UX** | Full-stack Foundry Solidity contracts (39 unit, fuzz and invariant tests passing), a gas relayer so people can claim without a wallet, wallet linking and paper-backup recovery for every SigilPass, English and Chinese, interactive live mainnet precompile attack simulator, a two-phone checkout that also works with no signal, Dual-PQ guardians who each sign on their own device, a payment tool for AI agents, and 1-command `npm run judge` verifier. |
 
 ---
 
@@ -130,7 +130,20 @@ Gas measured on X Layer Mainnet, with the transaction that used it:
 
 <!-- mainnet:end -->
 
-> **The contracts in this repository are newer than the ones on mainnet.** The live pair was deployed from commit [`3117a5e`](https://github.com/JahanzaibMohsin9/SigilPay/tree/3117a5e/contracts/src) and can't be changed. A later review found five issues in it, which are fixed here but not yet deployed. Read [the list](docs/ARCHITECTURE.md#7-known-issues-in-the-deployed-contracts) before you fund a campaign, and only put in what you can afford to lose.
+<!-- version:start -->
+
+> **Version 2 is ready but not live yet.** The pair above is version 1, built from commit [`3117a5e`](https://github.com/JahanzaibMohsin9/SigilPay/tree/3117a5e/contracts/src), and can't be changed. It has [five known issues](docs/ARCHITECTURE.md#7-known-issues-in-version-1) that version 2 fixes, so only put in what you can afford to lose. The app works with both, and turns on what version 2 adds when it's deployed.
+
+<!-- version:end -->
+
+### What version 2 adds
+
+| Before | Now |
+| --- | --- |
+| Bills had to settle in the order they were signed, and one bad bill stopped the batch | Any order. A bad bill is skipped, with the reason beside it, and the rest are paid |
+| Losing a key meant losing its vouchers, even with a paper backup | Recovery brings the vouchers along |
+| Everyone on a private list got the same amount | Each person can have their own amount, which the contract enforces |
+| A campaign could get a different number from the one its private codes were made for | It launches only with the number its codes need |
 
 ---
 
@@ -149,7 +162,7 @@ npm run probe:pq
 # 2. Run the independent read-only judge verifier against X Layer Mainnet
 npm run judge
 
-# 3. Run all 29 Foundry unit, fuzz and invariant tests
+# 3. Run all 39 Foundry unit, fuzz and invariant tests
 npm run contracts:test
 
 # 4. Run every contract action against the real mainnet precompiles, without sending anything
@@ -163,11 +176,41 @@ Open `http://localhost:5173` to access:
 - **Overview:** Generate real ML-DSA-65 & SLH-DSA keys in your browser and verify valid vs. 1-byte forged signatures live on `https://rpc.xlayer.tech`, plus the 30-second *"Try to Cheat"* guardrail check.
 - **Overview:** Watch new SigilPasses and shop payments arrive from mainnet on the SigilPass wall.
 - **Claim:** Claim a voucher, spend part of it at a demo shop with one click and no gas, mint your **SigilPass ERC-5192 SBT**, link it to OKX Wallet, turn on an SLH-DSA paper backup, and delegate bounded ML-DSA-65 spending passes.
-- **Studio:** Audit a private CSV roster locally (catching duplicate IDs, shared contacts, and fuzzy names without leaking PII) or generate viral Telegram/X Red Packet claim links.
-- **Till:** Generate QR bills, sign offline on the customer split-view phone, verify locally offline, and batch-settle on X Layer Mainnet.
-- **Guardians and Audit:** Sign 2-of-3 ML-DSA-65 and SLH-DSA quorums and verify 0-wei dust pro-rata sponsor refunds.
+- **Pay:** Scan a shop's code with your phone and sign. With no signal, your phone shows a moving code and the shop's camera reads the signed bill from it. Your vouchers and spending passes are here too.
+- **Studio:** Audit a private CSV roster locally (catching duplicate IDs, shared contacts, and fuzzy names without leaking PII) or generate viral Telegram/X Red Packet claim links. Then follow who has claimed and spent, top up the pool, or start a new round.
+- **Till:** Show a bill as a QR code and watch it turn to **Paid** by itself, scan offline bills with the camera, settle them together, and export the day as a CSV file.
+- **Guardians and Audit:** Each guardian keeps their own keys and approves through a link, so no key is ever shared. Sign 2-of-3 ML-DSA-65 and SLH-DSA quorums and verify 0-wei dust pro-rata sponsor refunds.
 
-`npm run dry-run` needs Foundry too. It puts the compiled contracts in place for a single `eth_call`, then claims, pays, freezes, recovers and tries four forbidden actions.
+`npm run dry-run` needs Foundry too. It puts the compiled contracts in place for a single `eth_call`, then claims, pays, freezes, recovers and tries eight forbidden actions.
+
+---
+
+## Let an AI agent pay
+
+Give an agent a spending pass and it can pay shops up to the limit you set, and no further. The vault enforces the limit, so a confused or hijacked agent can't get past it. You can cancel the pass at any time.
+
+1. On the **Pay** page, create a pass and save its file.
+2. Point your agent at it. In the config of any MCP client:
+
+```json
+{
+  "mcpServers": {
+    "sigilpay": {
+      "command": "node",
+      "args": ["/path/to/SigilPay/agent/cli.mjs", "/path/to/sigilpay-pass.json", "mcp"]
+    }
+  }
+}
+```
+
+It gets three tools: `sigilpay_allowance`, `sigilpay_read_bill` and `sigilpay_pay`. The same works from a terminal:
+
+```bash
+node agent/cli.mjs pass.json allowance
+node agent/cli.mjs pass.json pay "<payment link from a till>"
+```
+
+Payments go through the relayer, so the agent needs no wallet and no OKB. The pass file holds a key that can spend, so treat it like cash.
 
 ---
 
@@ -176,12 +219,22 @@ Open `http://localhost:5173` to access:
 Copy `.env.example` to `.env` and put a funded key in `DEPLOYER_PRIVATE_KEY`. Each step shows what it will spend and asks before sending anything.
 
 ```bash
-npm run relayer:new      # makes a wallet that only pays gas for /api/relay
-npm run deploy:mainnet   # deploys both contracts and publishes their source on Sourcify
-npm run proof:mainnet    # one real transaction for every feature, and a public campaign
-npm run judge            # checks the deployment
-npm run vercel:env       # sets the live site's addresses and relayer key
+npm run relayer:new      # once: makes a wallet that only pays gas for /api/relay
+npm run release          # tests, deploys, proves every feature, updates the live site
 ```
+
+`npm run release` runs these in order, and can be run again if it stops partway:
+
+| Step | What it does |
+| --- | --- |
+| Checks | Contract, web and agent tests, a production build, and the dry run |
+| `deploy:mainnet` | Deploys both contracts and publishes their source on Sourcify |
+| `proof:mainnet` | Sends one real transaction for every feature, and opens a public campaign |
+| `judge` | Checks the deployment |
+| `vercel:env` | Sets the live site's addresses and relayer key |
+| Push | Commits the new addresses and pushes `main`, so the site rebuilds |
+
+It costs about 0.025 OKB, and 0.01 more if the relayer is low. Most of that is the public campaign's vouchers. Campaigns and vouchers on an older vault stay there, but the site shows only the new one. Once an old campaign ends, anyone can call `refundExpired` on it from OKLink to return its unclaimed money.
 
 The proof run saves its progress in `.proof/`, so it can be stopped and started again without paying twice. That folder also holds the public campaign's guardian keys, so back it up and never commit it.
 
@@ -197,10 +250,13 @@ To rehearse for free, run `npm run local-chain` in one terminal and point `XLAYE
 | [`contracts/src/SigilPassSBT.sol`](contracts/src/SigilPassSBT.sol) | ERC-721 + ERC-5192 Soulbound Post-Quantum Identity with fully onchain SVG metadata |
 | [`contracts/src/SigilVault.sol`](contracts/src/SigilVault.sol) | Multi-asset programmable voucher vault, commercial fee engine, bounded passes, dual-PQ guardians, and exact refunds |
 | [`contracts/test/SigilPay.t.sol`](contracts/test/SigilPay.t.sol) | 17 Foundry tests including 256-run fuzz verification of dust-free multi-sponsor refunds |
-| [`contracts/test/SigilPaySafety.t.sol`](contracts/test/SigilPaySafety.t.sol) | Regression tests for the [known issues](docs/ARCHITECTURE.md#7-known-issues-in-the-deployed-contracts), and an invariant that the vault always holds enough to pay everyone |
+| [`contracts/test/SigilPaySafety.t.sol`](contracts/test/SigilPaySafety.t.sol) | Regression tests for the [known issues](docs/ARCHITECTURE.md#7-known-issues-in-version-1), and an invariant that the vault always holds enough to pay everyone |
+| [`contracts/test/SigilPayV2.t.sol`](contracts/test/SigilPayV2.t.sol) | Tests for what version 2 adds |
 | [`contracts/test/SigilPassCard.t.sol`](contracts/test/SigilPassCard.t.sol) | Checks that the onchain SigilPass card matches the web preview exactly and that `tokenURI()` stays under 4M gas |
 | [`web/src/lib/`](web/src/lib/) | Browser PQ crypto (`@noble/post-quantum` pinned to `0.7.1` matching `okx/xlayer-sdk`), XKO addresses, OKX Wallet connector, Merkle & offline bill engine |
-| [`web/api/relay.js`](web/api/relay.js) | Gas relayer. It sends six signed calls and nothing else, with rate and gas limits |
+| [`web/api/relay.js`](web/api/relay.js) | Gas relayer. It sends 13 kinds of signed call and nothing else, with rate and gas limits |
+| [`agent/`](agent/) | The payment tool for AI agents: an MCP server and a command line |
+| [`scripts/release.mjs`](scripts/release.mjs) | Tests, deploys and publishes a new version in one command |
 | [`scripts/dry-run.mjs`](scripts/dry-run.mjs) | Runs the contracts against X Layer's real precompiles without sending anything |
 | [`scripts/mainnet-proof-run.mjs`](scripts/mainnet-proof-run.mjs) | Proves every feature with a real transaction and records the gas |
 | [`scripts/probe-precompiles.mjs`](scripts/probe-precompiles.mjs) | Live X Layer Mainnet precompile proof script |

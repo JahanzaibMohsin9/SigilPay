@@ -1,71 +1,19 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Ban, Download, FolderOpen, KeyRound } from "lucide-react";
-import { ZeroAddress, ZeroHash, getBytes, keccak256, parseUnits, toUtf8Bytes } from "ethers";
-import { generateMLDSA65, readIdentityBackup, signMLDSA65 } from "../lib/pq.js";
-import { computeGrantPassDigest, computePassId, computePassRedeemDigest, computeRevokePassDigest } from "../lib/contracts.js";
+import { ZeroAddress, getBytes, keccak256, toUtf8Bytes } from "ethers";
+import { generateMLDSA65, signMLDSA65 } from "../lib/pq.js";
+import { computeGrantPassDigest, computePassId, computeRevokePassDigest } from "../lib/contracts.js";
 import { DEPLOYED, readAddress, shortAddr, verifyMLDSA65OnChain } from "../lib/xlayer.js";
-import { LIVE, amountText, billNumber, loadCampaign, loadVoucher, read, send } from "../lib/live.js";
+import { LIVE, amountText, billNumber, loadVoucher, send } from "../lib/live.js";
+import { loadSpendingPass, parseAmount, passFile, payWithPass, readPassFile, savePass, savedPasses } from "../lib/passes.js";
 import { download } from "../lib/download.js";
-import { savedList, storage } from "../lib/storage.js";
 import { t } from "../lib/i18n.js";
 import { Button, Field, Notice, SectionHead, Sigil, Tag, TxLink, friendlyError, nextPaint, useToast } from "./ui.jsx";
 
-const STORE = "sigilpay.passes.v1";
 const PASS_DAYS = 30;
 const seconds = (days) => Math.floor(Date.now() / 1000) + days * 86400;
 
-const savedPasses = () => savedList(STORE).filter((p) => p.vault === DEPLOYED.vaultAddress);
-
-/** Returns false if the browser refused to keep the pass and its key. */
-const savePass = (entry) => storage.set(STORE, JSON.stringify([entry, ...savedList(STORE).filter((p) => p.id !== entry.id)]));
-
-/** Everything the other person needs to spend from a pass. Whoever has the file can use it. */
-const passFile = (p) =>
-  JSON.stringify(
-    {
-      protocol: "SigilPay",
-      kind: "spending-pass",
-      version: 1,
-      vault: p.vault,
-      passId: p.id,
-      publicKeyHex: p.publicKeyHex,
-      secretKeyHex: p.secretKeyHex,
-    },
-    null,
-    2
-  );
-
-/** What the vault says about a saved pass, or null if it was never created there. */
-async function loadSpendingPass(saved) {
-  const p = await read.vault.spendingPasses(saved.id);
-  if (p.voucherId === ZeroHash) return null;
-  const { decimals, symbol } = await loadCampaign((await read.vault.vouchers(p.voucherId)).campaignId);
-  return {
-    ...saved,
-    voucherId: p.voucherId,
-    merchant: p.merchantLimit,
-    decimals,
-    symbol,
-    maxAmount: p.maxAmount,
-    spent: p.spent,
-    maxUses: Number(p.maxUses),
-    uses: Number(p.uses),
-    expired: Number(p.expiresAt) <= Date.now() / 1000,
-    active: p.active && Number(p.expiresAt) > Date.now() / 1000,
-  };
-}
-
-/** Parses a typed amount, or null if it isn't one. */
-export function parseAmount(text, decimals) {
-  try {
-    const units = parseUnits(String(text).trim(), decimals);
-    return units > 0n ? units : null;
-  } catch {
-    return null;
-  }
-}
-
-export default function SpendingPasses({ identity, wallet, onConnectWallet, campaign, voucher, onChanged }) {
+export default function SpendingPasses({ identity, wallet, campaign, voucher, onChanged, children }) {
   const unit = LIVE && campaign ? campaign : { symbol: "USDT", decimals: 6 };
   const [merchant, setMerchant] = useState("");
   const [limit, setLimit] = useState(LIVE ? "" : "15");
@@ -74,6 +22,7 @@ export default function SpendingPasses({ identity, wallet, onConnectWallet, camp
   const [log, setLog] = useState({});
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
+  const [amounts, setAmounts] = useState({});
   const toast = useToast();
   const fileRef = useRef(null);
 
@@ -82,7 +31,7 @@ export default function SpendingPasses({ identity, wallet, onConnectWallet, camp
   const merchantOk = merchant.trim() ? Boolean(shop) && shop !== ZeroAddress : true;
   const maxAmount = parseAmount(limit, unit.decimals);
   const usesOk = /^[1-9]\d{0,4}$/.test(uses.trim());
-  const ready = merchantOk && maxAmount && usesOk && (!LIVE || (merchant.trim() && voucher?.active && wallet));
+  const ready = merchantOk && maxAmount && usesOk && (!LIVE || voucher?.active);
   const text = (units, of = unit) => `${amountText(units, of.decimals)} ${of.symbol}`;
   const say = (id, entry) => setLog((prev) => ({ ...prev, [id]: entry }));
 
@@ -116,13 +65,9 @@ export default function SpendingPasses({ identity, wallet, onConnectWallet, camp
     e.target.value = "";
     if (!file) return;
     try {
-      const json = await file.text();
-      const { kind, vault, passId } = JSON.parse(json);
-      if (kind !== "spending-pass" || vault !== DEPLOYED.vaultAddress) throw new Error("wrong file");
-      const { publicKeyHex, secretKeyHex } = readIdentityBackup(json);
-      const entry = { id: passId, vault, publicKeyHex, secretKeyHex, given: true };
+      const entry = readPassFile(await file.text());
       // A pass this browser made stays its own, so it can still be cancelled here.
-      if (!savedPasses().some((p) => p.id === passId)) {
+      if (!savedPasses().some((p) => p.id === entry.id)) {
         if (!(await loadSpendingPass(entry))) throw new Error("no such pass");
         savePass(entry);
       }
@@ -159,7 +104,7 @@ export default function SpendingPasses({ identity, wallet, onConnectWallet, camp
         return;
       }
       const { nonce } = await loadVoucher(campaign.id, identity.fingerprint);
-      const terms = { merchantLimit: shop, maxAmount, maxUses: Number(uses), expiresAt: seconds(PASS_DAYS) };
+      const terms = { merchantLimit: shop || ZeroAddress, maxAmount, maxUses: Number(uses), expiresAt: seconds(PASS_DAYS) };
       const digest = computeGrantPassDigest({
         vaultAddress: DEPLOYED.vaultAddress,
         voucherId,
@@ -173,7 +118,7 @@ export default function SpendingPasses({ identity, wallet, onConnectWallet, camp
         id,
         vault: DEPLOYED.vaultAddress,
         voucherId,
-        merchant: shop,
+        merchant: terms.merchantLimit,
         publicKeyHex: key.publicKeyHex,
         secretKeyHex: key.secretKeyHex,
       };
@@ -184,7 +129,7 @@ export default function SpendingPasses({ identity, wallet, onConnectWallet, camp
         args: [
           voucherId,
           key.fingerprint,
-          shop,
+          terms.merchantLimit,
           terms.maxAmount,
           terms.maxUses,
           terms.expiresAt,
@@ -222,23 +167,12 @@ export default function SpendingPasses({ identity, wallet, onConnectWallet, camp
     await nextPaint();
     try {
       if (LIVE) {
-        const { uses: used } = await read.vault.spendingPasses(pass.id);
-        const billId = billNumber(pass.id);
-        const deadline = seconds(1);
-        const digest = computePassRedeemDigest({
-          vaultAddress: DEPLOYED.vaultAddress,
-          passId: pass.id,
+        const { hash } = await payWithPass({
+          pass,
           merchant: pass.merchant,
           amount,
-          billId,
-          uses: used,
-          deadline,
-        });
-        const { signatureHex } = signMLDSA65(digest, getBytes(pass.secretKeyHex));
-        const { hash } = await send({
-          contract: "vault",
-          call: "redeemWithPass",
-          args: [pass.id, pass.merchant, amount, billId, deadline, pass.publicKeyHex, signatureHex],
+          billId: billNumber(pass.id),
+          deadline: seconds(1),
           wallet,
         });
         // The payment went through, so a failed re-read of the totals isn't an error.
@@ -310,26 +244,14 @@ export default function SpendingPasses({ identity, wallet, onConnectWallet, camp
         {t("Give a relative, a teammate or an AI agent their own key with a spending limit. You can cancel it at any time.")}
       </SectionHead>
       <input ref={fileRef} type="file" accept="application/json" hidden onChange={handleOpenFile} />
-      {LIVE && !(voucher?.active && wallet) ? (
-        <Notice title={voucher?.active ? t("Connect a wallet to share a pass") : t("Claim a voucher first")}>
-          {voucher?.active ? (
-            <>
-              <p>{t("The free relayer covers claims and payments. Passes need a wallet with a little OKB for gas.")}</p>
-              <div className="actions">
-                <Button small onClick={onConnectWallet}>
-                  {t("Connect a wallet")}
-                </Button>
-              </div>
-            </>
-          ) : (
-            <p>{t("A pass spends from a voucher you hold.")}</p>
-          )}
-        </Notice>
+      {children}
+      {LIVE && !voucher?.active ? (
+        <Notice title={t("Claim a voucher first")}>{t("A pass spends from a voucher you hold.")}</Notice>
       ) : (
         <form className="pass-form" onSubmit={handleIssue}>
           <Field
             label={t("Shop address")}
-            hint={LIVE ? t("The pass only works at this shop, for 30 days.") : t("Leave empty for any approved shop.")}
+            hint={LIVE ? t("Leave empty for any approved shop. Passes last 30 days.") : t("Leave empty for any approved shop.")}
             error={merchantOk ? "" : t("That isn't a valid address.")}
           >
             <input
@@ -387,14 +309,40 @@ export default function SpendingPasses({ identity, wallet, onConnectWallet, camp
                     </p>
                   )}
                 </div>
-                {p.active && (!LIVE || wallet) && (
+                {p.active && (
                   <div className="actions">
-                    <Button small busy={busy === p.id} disabled={!!busy} onClick={() => handleSpend(p, step)}>
-                      {t("Spend {amount}", { amount: text(step, p) })}
-                    </Button>
-                    <Button small disabled={!!busy} onClick={() => handleSpend(p, over)}>
-                      {t("Try {amount}", { amount: text(over, p) })}
-                    </Button>
+                    {LIVE ? (
+                      p.merchant !== ZeroAddress && (
+                        <form
+                          className="pass-pay"
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            handleSpend(p, parseAmount(amounts[p.id], p.decimals));
+                          }}
+                        >
+                          <input
+                            className="input"
+                            inputMode="decimal"
+                            placeholder="0"
+                            aria-label={t("Amount in {token}", { token: p.symbol })}
+                            value={amounts[p.id] ?? ""}
+                            onChange={(e) => setAmounts((prev) => ({ ...prev, [p.id]: e.target.value }))}
+                          />
+                          <Button type="submit" small busy={busy === p.id} disabled={!!busy || !parseAmount(amounts[p.id] ?? "", p.decimals)}>
+                            {t("Pay the shop")}
+                          </Button>
+                        </form>
+                      )
+                    ) : (
+                      <>
+                        <Button small busy={busy === p.id} disabled={!!busy} onClick={() => handleSpend(p, step)}>
+                          {t("Spend {amount}", { amount: text(step, p) })}
+                        </Button>
+                        <Button small disabled={!!busy} onClick={() => handleSpend(p, over)}>
+                          {t("Try {amount}", { amount: text(over, p) })}
+                        </Button>
+                      </>
+                    )}
                     {LIVE && !p.given && (
                       <Button small icon={Download} onClick={() => download(passFile(p), "application/json", `sigilpay-pass-${p.id.slice(2, 10)}.json`)}>
                         {t("Save pass file")}

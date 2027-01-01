@@ -1,4 +1,4 @@
-import { keccak256, solidityPackedKeccak256, toUtf8Bytes } from "ethers";
+import { keccak256, parseUnits, solidityPackedKeccak256, toUtf8Bytes } from "ethers";
 import { t } from "./i18n.js";
 
 export function hashPair(a, b) {
@@ -18,6 +18,14 @@ export function computeLeaf(campaignId, round, nullifier) {
   return solidityPackedKeccak256(
     ["uint256", "uint32", "bytes32"],
     [BigInt(campaignId), Number(round), nullifier]
+  );
+}
+
+/** A leaf for a list that gives each person their own amount. */
+export function computeAmountLeaf(campaignId, round, nullifier, amount) {
+  return solidityPackedKeccak256(
+    ["uint256", "uint32", "bytes32", "uint256"],
+    [BigInt(campaignId), Number(round), nullifier, amount]
   );
 }
 
@@ -125,6 +133,16 @@ function splitRow(line) {
   return parts.map((s) => s.trim());
 }
 
+/** A typed amount in the token's smallest unit, or 0n if it isn't one. */
+function readAmount(text, decimals) {
+  try {
+    const units = parseUnits(String(text ?? "").replace(/,/g, "").trim(), decimals);
+    return units > 0n ? units : 0n;
+  } catch {
+    return 0n;
+  }
+}
+
 /**
  * How rows are read. Claim codes depend on it, so a campaign keeps the format it was made with:
  * changing format 1 or 2 would change the codes of campaigns that are already out there.
@@ -150,8 +168,11 @@ const FORMATS = {
  *
  * A recipient's claim code is worked out from `salt`. Real campaigns must pass a random one and
  * keep it private: without it, anyone who can guess an ID could work out that person's code.
+ *
+ * With `decimals`, a fourth column holds what each person gets, and the amounts become part of the list.
  */
-export function parseAndAuditRoster(csvText, campaignId = 1, round = 1, salt = "", format = ROSTER_FORMAT) {
+export function parseAndAuditRoster(csvText, campaignId = 1, round = 1, salt = "", format = ROSTER_FORMAT, decimals = null) {
+  const varied = decimals !== null;
   const { split, isHeader } = FORMATS[format];
   const lines = String(csvText || "")
     .split(/\r?\n/)
@@ -172,6 +193,8 @@ export function parseAndAuditRoster(csvText, campaignId = 1, round = 1, salt = "
     const refId = parts[1] || `ID-${1001 + rows.length}`;
     const contact = parts[2] || "";
     const rowWarnings = [];
+    const amount = varied ? readAmount(parts[3], decimals) : 0n;
+    if (varied && !amount) rowWarnings.push(t("No amount in the fourth column"));
 
     const idKey = refId.toLowerCase();
     if (seenIds.has(idKey)) {
@@ -204,7 +227,7 @@ export function parseAndAuditRoster(csvText, campaignId = 1, round = 1, salt = "
     letters.push(mine);
     const secret = keccak256(toUtf8Bytes(`SIGIL_SECRET::${salt}::${refId}::${rows.length}`)).slice(2, 26);
     const nullifier = computeNullifier(campaignId, secret);
-    const leaf = computeLeaf(campaignId, round, nullifier);
+    const leaf = varied ? computeAmountLeaf(campaignId, round, nullifier, amount) : computeLeaf(campaignId, round, nullifier);
 
     if (rowWarnings.length > 0) {
       warnings.push({ rowIndex: rows.length, name, refId, messages: rowWarnings });
@@ -215,6 +238,7 @@ export function parseAndAuditRoster(csvText, campaignId = 1, round = 1, salt = "
       name,
       refId,
       contact,
+      amount,
       secret,
       nullifier,
       leaf,
@@ -233,6 +257,8 @@ export function parseAndAuditRoster(csvText, campaignId = 1, round = 1, salt = "
     merkleRoot: tree.root,
     warnings,
     totalCount: recipients.length,
+    totalAmount: rows.reduce((sum, r) => sum + r.amount, 0n),
+    amountsOk: !varied || rows.every((r) => r.amount > 0n),
   };
 }
 

@@ -1,7 +1,11 @@
 import { solidityPackedKeccak256 } from "ethers";
 import { XLAYER_MAINNET } from "./xlayer.js";
 
+/** Nonce for a bill that can settle in any order. Needs version 2 of the vault. */
+export const ANY_ORDER = "18446744073709551615";
+
 export const SIGIL_VAULT_ABI = [
+  "function VERSION() view returns (uint256)",
   "function feeBps() view returns (uint16)",
   "function feeTreasury() view returns (address)",
   "function sbt() view returns (address)",
@@ -16,8 +20,17 @@ export const SIGIL_VAULT_ABI = [
   "function verifyMLDSA65Direct(bytes pk, bytes sig, bytes32 digest) view returns (bool)",
   "function verifySLHDSADirect(bytes pk, bytes32 digest, bytes sig) view returns (bool)",
   "function createCampaign(tuple(string title, address asset, uint256 voucherAmount, uint64 expiresAt, bool openMerchants, bytes32 merkleRoot, bytes32 accessCodeHash, bytes32[3] mlDsaGuardians, bytes32[3] slhDsaColdGuardians, address[] initialMerchants, uint256 initialFunding) p) payable returns (uint256)",
+  "function createCampaignAs(uint256 expectedId, tuple(string title, address asset, uint256 voucherAmount, uint64 expiresAt, bool openMerchants, bytes32 merkleRoot, bytes32 accessCodeHash, bytes32[3] mlDsaGuardians, bytes32[3] slhDsaColdGuardians, address[] initialMerchants, uint256 initialFunding) p) payable returns (uint256)",
   "function fundCampaign(uint256 campaignId, uint256 amount) payable",
   "function claimVoucher(uint256 campaignId, bytes32 nullifier, bytes32[] merkleProof, string accessCode, address owner, bytes mlDsaPubKey, bytes mlDsaSig) returns (bytes32)",
+  "function claimAmount(uint256 campaignId, bytes32 nullifier, bytes32[] merkleProof, uint256 amount, address owner, bytes mlDsaPubKey, bytes mlDsaSig) returns (bytes32)",
+  "function recoverVouchers(bytes32 oldKeyHash, uint256[] campaignIds) returns (uint256[] moved)",
+  "function vouchersOfKey(bytes32 mlDsaKeyHash, uint256 firstId, uint256 count) view returns (tuple(uint256 campaignId, bytes32 mlDsaKeyHash, address owner, uint256 balance, uint64 nonce, bool active, bool cancelled)[])",
+  "function billSettled(bytes32 billId) view returns (bool)",
+  "function billSettled(bytes32 voucherId, bytes32 billId) view returns (bool)",
+  "function refundOwed(address asset, address sponsor) view returns (uint256)",
+  "function withdrawRefund(address asset, address to) returns (uint256)",
+  "function settleBills(tuple(bytes32 voucherId, address merchant, uint256 amount, bytes32 billId, uint64 nonce, uint64 deadline, bytes mlDsaPubKey, bytes mlDsaSig)[] reqs) returns (bool[])",
   "function redeemVoucher(tuple(bytes32 voucherId, address merchant, uint256 amount, bytes32 billId, uint64 nonce, uint64 deadline, bytes mlDsaPubKey, bytes mlDsaSig) req)",
   "function batchRedeemVouchers(tuple(bytes32 voucherId, address merchant, uint256 amount, bytes32 billId, uint64 nonce, uint64 deadline, bytes mlDsaPubKey, bytes mlDsaSig)[] reqs)",
   "function grantSpendingPass(bytes32 voucherId, bytes32 passKeyHash, address merchantLimit, uint256 maxAmount, uint32 maxUses, uint64 expiresAt, bytes ownerMlDsaPubKey, bytes ownerMlDsaSig) returns (bytes32)",
@@ -25,11 +38,15 @@ export const SIGIL_VAULT_ABI = [
   "function redeemWithPass(bytes32 passId, address merchant, uint256 amount, bytes32 billId, uint64 deadline, bytes passMlDsaPubKey, bytes passMlDsaSig)",
   "function guardianSetMerchant(uint256 campaignId, address merchant, bool approved, tuple(bytes pkA, bytes sigA, bytes pkB, bytes sigB) sigs)",
   "function guardianCancelVoucher(uint256 campaignId, bytes32 voucherId, tuple(bytes pkA, bytes sigA, bytes pkB, bytes sigB) sigs)",
+  "function coldRotateMlDsaGuardians(uint256 campaignId, bytes32[3] newMlDsaGuardians, tuple(bytes pkA, bytes sigA, bytes pkB, bytes sigB) sigs)",
   "function coldSetFrozen(uint256 campaignId, bool frozen, tuple(bytes pkA, bytes sigA, bytes pkB, bytes sigB) sigs)",
   "function guardianAdvanceRound(uint256 campaignId, bytes32 newMerkleRoot, tuple(bytes pkA, bytes sigA, bytes pkB, bytes sigB) sigs)",
   "function nullifierUsed(uint256 campaignId, bytes32 nullifier) view returns (bool)",
   "function refundExpired(uint256 campaignId)",
   "event CampaignCreated(uint256 indexed campaignId, address indexed creator, address indexed asset, uint256 voucherAmount, uint256 initialFunding, uint64 expiresAt, bytes32 merkleRoot, string title)",
+  "event VoucherClaimed(uint256 indexed campaignId, bytes32 indexed voucherId, bytes32 indexed mlDsaKeyHash, address owner, uint256 amount, uint32 round)",
+  "event BillSkipped(bytes32 indexed voucherId, bytes32 indexed billId, bytes4 reason)",
+  "event VoucherRecovered(uint256 indexed campaignId, bytes32 indexed fromVoucherId, bytes32 indexed toVoucherId, uint256 amount)",
   "event VoucherRedeemed(uint256 indexed campaignId, bytes32 indexed voucherId, address indexed merchant, bytes32 billId, uint256 grossAmount, uint256 merchantNet, uint256 protocolFee, bool viaSpendingPass)",
   "error Reentrancy()",
   "error InvalidFee()",
@@ -66,6 +83,10 @@ export const SIGIL_VAULT_ABI = [
   "error UnexpectedMsgValue()",
   "error NotAToken()",
   "error TooManySponsors()",
+  "error CampaignNumberTaken()",
+  "error NotEnoughGas()",
+  "error OnlySelf()",
+  "error KeyNotReplaced()",
 ];
 
 export const SIGIL_SBT_ABI = [
@@ -85,6 +106,8 @@ export const SIGIL_SBT_ABI = [
   "function passNonce(uint256 tokenId) view returns (uint64)",
   "function recoveryHashOf(uint256 tokenId) view returns (bytes32)",
   "function retiredKey(bytes32 keyHash) view returns (bool)",
+  "function currentKey(bytes32 keyHash) view returns (bytes32)",
+  "function returnPass() returns (uint256)",
   "function linkWallet(address newOwner, bytes mlDsaPubKey, bytes mlDsaSig) returns (uint256)",
   "function setRecoveryKey(bytes32 slhDsaRecoveryHash, bytes mlDsaPubKey, bytes mlDsaSig) returns (uint256)",
   "function rotateKeyWithSLHDSA(uint256 tokenId, bytes32 nextRecoveryHash, bytes newMlDsaPubKey, bytes newMlDsaSig, bytes slhDsaPubKey, bytes slhDsaSig)",

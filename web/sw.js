@@ -26,7 +26,7 @@ async function fromNetwork(request, key) {
     if (answer.ok) await cache.put(key, answer.clone());
     return answer;
   } catch (err) {
-    const saved = await cache.match(key);
+    const saved = await caches.match(key);
     if (saved) return saved;
     throw err;
   }
@@ -34,9 +34,10 @@ async function fromNetwork(request, key) {
 
 /** Names under /assets/ change whenever the file does, so a saved copy is never out of date. */
 async function fromCache(request) {
-  const cache = await caches.open(CACHE);
-  const saved = await cache.match(request);
+  // Looks in every version's files: a page from a new release can load before its worker takes over.
+  const saved = await caches.match(request);
   if (saved) return saved;
+  const cache = await caches.open(CACHE);
   const answer = await fetch(request);
   if (answer.ok) await cache.put(request, answer.clone());
   return answer;

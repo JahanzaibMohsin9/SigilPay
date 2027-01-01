@@ -1,12 +1,14 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Ban, Check, FolderOpen, Lock, LockOpen, RefreshCw, Store } from "lucide-react";
-import { ZeroAddress, ZeroHash, solidityPackedKeccak256, getBytes, isHexString } from "ethers";
+import { ZeroAddress, ZeroHash, getBytes, isHexString } from "ethers";
 import { signMLDSA65 } from "../lib/pq.js";
 import { signSLHAsync } from "../lib/slhAsync.js";
 import { createGuardianKeys, importGuardianKeys, signPair } from "../lib/guardianKeys.js";
 import { verifyMLDSA65OnChain, verifySLHDSAOnChain, readAddress, DEPLOYED } from "../lib/xlayer.js";
 import { computeGuardianDigest } from "../lib/contracts.js";
 import { LIVE, SendError, loadCampaign, savedCampaigns, send } from "../lib/live.js";
+import { guardianAction, readAsk } from "../lib/guardianActions.js";
+import TeamApproval from "./TeamApproval.jsx";
 import { useLive } from "../lib/useLive.js";
 import { k, t } from "../lib/i18n.js";
 import { Button, Field, Hash, Notice, PageHead, Segmented, Sigil, TxNotice, friendlyError, nextPaint, useToast } from "./ui.jsx";
@@ -19,22 +21,6 @@ const JOBS = {
   remove: { label: k("Remove a shop"), icon: Store, done: k("Shop removed"), fail: k("The shop wasn't removed") },
   cancel: { label: k("Cancel a voucher"), icon: Ban, done: k("Voucher cancelled"), fail: k("The voucher wasn't cancelled") },
 };
-
-function jobCall(job, target) {
-  if (job === "cancel") {
-    return {
-      call: "guardianCancelVoucher",
-      args: [target],
-      actionHash: solidityPackedKeccak256(["string", "bytes32"], ["CANCEL_VOUCHER", target]),
-    };
-  }
-  const approved = job === "approve";
-  return {
-    call: "guardianSetMerchant",
-    args: [target, approved],
-    actionHash: solidityPackedKeccak256(["string", "address", "bool"], ["SET_MERCHANT", target, approved]),
-  };
-}
 
 const DAILY_NAMES = [k("Guardian 1"), k("Guardian 2"), k("Guardian 3")];
 const COLD_NAMES = [k("Cold key 1"), k("Cold key 2"), k("Cold key 3")];
@@ -60,14 +46,16 @@ function KeyPicker({ keys, names, tone, picked, onToggle, disabled }) {
 const toggle = (setter) => (i) =>
   setter((prev) => (prev.includes(i) ? prev.filter((x) => x !== i) : [...prev, i].sort()));
 
-const sameKeys = (keys, onchain) => keys.every((key, i) => key.fingerprint === onchain[i]);
+// A file from one person holds one key of each kind, so the count matters too.
+const sameKeys = (keys, onchain) => keys.length === 3 && keys.every((key, i) => key.fingerprint === onchain[i]);
 
 export default function GuardianConsole({ guardianKeys, setGuardianKeys, wallet, onConnectWallet }) {
   const toast = useToast();
   const [practiceKeys, setPracticeKeys] = useState(null);
   const [setupError, setSetupError] = useState("");
+  const [myKeys, setMyKeys] = useState(null);
   const [campaignId, setCampaignId] = useState(
-    () => savedCampaigns().find((c) => c.vault === DEPLOYED.vaultAddress)?.id || String(DEPLOYED.demoCampaignId)
+    () => readAsk(window.location.href)?.campaignId || savedCampaigns().find((c) => c.vault === DEPLOYED.vaultAddress)?.id || String(DEPLOYED.demoCampaignId)
   );
   const [job, setJob] = useState("approve");
   const [shop, setShop] = useState("");
@@ -88,7 +76,11 @@ export default function GuardianConsole({ guardianKeys, setGuardianKeys, wallet,
     guardianKeys && campaign && sameKeys(guardianKeys.ml, campaign.mlDsaGuardians) && sameKeys(guardianKeys.slh, campaign.slhDsaColdGuardians)
   );
   const quorum = inCharge ? guardianKeys : practiceKeys;
-  const frozen = inCharge ? campaign.frozen : practiceFrozen;
+  // Someone who came to approve something real has no use for the practice keys.
+  const [invited] = useState(() => Boolean(LIVE && readAsk(window.location.href)));
+  const inTeam = !inCharge && Boolean(campaign) && (Boolean(myKeys) || invited);
+  const real = inCharge || inTeam;
+  const frozen = real ? campaign.frozen : practiceFrozen;
 
   const createKeys = useCallback(async () => {
     setPracticeKeys(null);
@@ -118,6 +110,11 @@ export default function GuardianConsole({ guardianKeys, setGuardianKeys, wallet,
     if (!file) return;
     try {
       const keys = importGuardianKeys(await file.text());
+      if (keys.ml.length === 1) {
+        setMyKeys(keys);
+        toast(t("Your guardian keys are open."));
+        return;
+      }
       setGuardianKeys(keys);
       const ok = campaign && sameKeys(keys.ml, campaign.mlDsaGuardians);
       toast(
@@ -168,7 +165,7 @@ export default function GuardianConsole({ guardianKeys, setGuardianKeys, wallet,
     await nextPaint();
     try {
       const result = await act({
-        ...jobCall(job, inCharge ? target : job === "cancel" ? ZeroHash : SAMPLE_SHOP),
+        ...guardianAction(job, inCharge ? target : job === "cancel" ? ZeroHash : SAMPLE_SHOP),
         keys: quorum.ml,
         picked: dailyPicked,
         sign: signMLDSA65,
@@ -189,9 +186,7 @@ export default function GuardianConsole({ guardianKeys, setGuardianKeys, wallet,
     const next = !frozen;
     try {
       const result = await act({
-        call: "coldSetFrozen",
-        args: [next],
-        actionHash: solidityPackedKeccak256(["string", "bool"], ["COLD_SET_FROZEN", next]),
+        ...guardianAction(next ? "freeze" : "reopen"),
         keys: quorum.slh,
         picked: coldPicked,
         sign: signSLHAsync,
@@ -219,7 +214,7 @@ export default function GuardianConsole({ guardianKeys, setGuardianKeys, wallet,
       <PageHead
         title={t("Guardians")}
         action={
-          !inCharge && (
+          !real && (
             <Button small icon={RefreshCw} disabled={locked} onClick={createKeys}>
               {t("New keys")}
             </Button>
@@ -235,11 +230,13 @@ export default function GuardianConsole({ guardianKeys, setGuardianKeys, wallet,
             <input className="input" inputMode="numeric" value={campaignId} onChange={(e) => setCampaignId(e.target.value)} />
           </Field>
           <div>
-            <strong>{inCharge ? campaign.title : t("Manage a real campaign")}</strong>
+            <strong>{real ? campaign.title : t("Manage a real campaign")}</strong>
             <p>
               {inCharge
                 ? t("Your keys match. Actions below are sent to X Layer from your wallet.")
-                : t("Open the key file you saved in the studio. Until then, this page is for practice.")}
+                : inTeam
+                  ? t("Three people guard this campaign. Any two of them can act.")
+                  : t("Open the key file you saved in the studio. Until then, this page is for practice.")}
             </p>
           </div>
           <input ref={fileRef} type="file" accept="application/json" hidden onChange={handleFile} />
@@ -259,7 +256,7 @@ export default function GuardianConsole({ guardianKeys, setGuardianKeys, wallet,
         {frozen ? <Lock size={28} /> : <LockOpen size={28} />}
         <div>
           <strong>
-            {inCharge
+            {real
               ? frozen
                 ? t("Campaign {number} is frozen", { number: id })
                 : t("Campaign {number} is open", { number: id })
@@ -277,90 +274,105 @@ export default function GuardianConsole({ guardianKeys, setGuardianKeys, wallet,
         </Notice>
       )}
 
-      <div className="split">
-        <section className="panel tier tier-green">
-          <h2>{t("Everyday keys")}</h2>
-          <p className="panel-lead">{t("Approve or remove shops, and cancel lost vouchers.")}</p>
-          <KeyPicker
-            keys={quorum?.ml}
-            names={DAILY_NAMES}
-            tone="green"
-            picked={dailyPicked}
-            onToggle={toggle(setDailyPicked)}
-            disabled={!!busy}
-          />
-          <Segmented
-            label={t("What to do")}
-            value={job}
-            onChange={(next) => {
-              setJob(next);
-              setDaily(null);
-            }}
-            options={Object.entries(JOBS).map(([value, { label }]) => ({ value, label: t(label) }))}
-          />
-          {inCharge && job === "cancel" && (
-            <Field
-              label={t("Voucher number")}
-              hint={t("The holder can copy it on the claim page. What's left goes back to the pool.")}
-              error={typed && !target ? t("That isn't a voucher number. It starts with 0x and has 64 more characters.") : ""}
+      {!inTeam && (
+        <div className="split">
+          <section className="panel tier tier-green">
+            <h2>{t("Everyday keys")}</h2>
+            <p className="panel-lead">{t("Approve or remove shops, and cancel lost vouchers.")}</p>
+            <KeyPicker
+              keys={quorum?.ml}
+              names={DAILY_NAMES}
+              tone="green"
+              picked={dailyPicked}
+              onToggle={toggle(setDailyPicked)}
+              disabled={!!busy}
+            />
+            <Segmented
+              label={t("What to do")}
+              value={job}
+              onChange={(next) => {
+                setJob(next);
+                setDaily(null);
+              }}
+              options={Object.entries(JOBS).map(([value, { label }]) => ({ value, label: t(label) }))}
+            />
+            {inCharge && job === "cancel" && (
+              <Field
+                label={t("Voucher number")}
+                hint={t("The holder can copy it on the claim page. What's left goes back to the pool.")}
+                error={typed && !target ? t("That isn't a voucher number. It starts with 0x and has 64 more characters.") : ""}
+              >
+                <input className="input code" placeholder="0x…" spellCheck="false" value={lost} onChange={(e) => setLost(e.target.value)} />
+              </Field>
+            )}
+            {inCharge && job !== "cancel" && (
+              <Field label={t("Shop address")} error={typed && !target ? t("That isn't a valid address.") : ""}>
+                <input className="input code" placeholder="0x…" spellCheck="false" value={shop} onChange={(e) => setShop(e.target.value)} />
+              </Field>
+            )}
+            <Button
+              variant={job === "approve" ? "primary" : "danger"}
+              className="btn-block"
+              icon={JOBS[job].icon}
+              busy={busy === "daily"}
+              disabled={locked || needDaily > 0 || mustConnect || (inCharge && !target)}
+              onClick={runJob}
             >
-              <input className="input code" placeholder="0x…" spellCheck="false" value={lost} onChange={(e) => setLost(e.target.value)} />
-            </Field>
-          )}
-          {inCharge && job !== "cancel" && (
-            <Field label={t("Shop address")} error={typed && !target ? t("That isn't a valid address.") : ""}>
-              <input className="input code" placeholder="0x…" spellCheck="false" value={shop} onChange={(e) => setShop(e.target.value)} />
-            </Field>
-          )}
-          <Button
-            variant={job === "approve" ? "primary" : "danger"}
-            className="btn-block"
-            icon={JOBS[job].icon}
-            busy={busy === "daily"}
-            disabled={locked || needDaily > 0 || mustConnect || (inCharge && !target)}
-            onClick={runJob}
-          >
-            {busy === "daily" ? t("Checking with X Layer") : needDaily > 0 ? need(needDaily) : t(JOBS[job].label)}
-          </Button>
-          <TxNotice status={daily} failTitle={t(JOBS[job].fail)}>
-            {daily?.note && <p>{daily.note}</p>}
-          </TxNotice>
-          <p className="spec">{t("ML-DSA-65, 9,006 gas for each check")}</p>
-        </section>
+              {busy === "daily" ? t("Checking with X Layer") : needDaily > 0 ? need(needDaily) : t(JOBS[job].label)}
+            </Button>
+            <TxNotice status={daily} failTitle={t(JOBS[job].fail)}>
+              {daily?.note && <p>{daily.note}</p>}
+            </TxNotice>
+            <p className="spec">{t("ML-DSA-65, 9,006 gas for each check")}</p>
+          </section>
 
-        <section className="panel tier tier-blue">
-          <h2>{t("Cold keys")}</h2>
-          <p className="panel-lead">{t("Freeze the pool in an emergency, and reopen it afterwards.")}</p>
-          <KeyPicker
-            keys={quorum?.slh}
-            names={COLD_NAMES}
-            tone="blue"
-            picked={coldPicked}
-            onToggle={toggle(setColdPicked)}
-            disabled={!!busy}
-          />
-          <Button
-            variant="blue"
-            className="btn-block"
-            icon={frozen ? LockOpen : Lock}
-            busy={busy === "cold"}
-            disabled={locked || needCold > 0 || mustConnect}
-            onClick={toggleFreeze}
-          >
-            {busy === "cold"
-              ? t("Signing, this takes a few seconds")
-              : needCold > 0
-                ? need(needCold)
-                : frozen
-                  ? t("Reopen the pool")
-                  : t("Freeze the pool")}
-          </Button>
-          <TxNotice status={cold} failTitle={t("Nothing changed")}>
-            {cold?.note && <p>{cold.note}</p>}
-          </TxNotice>
-          <p className="spec">{t("SLH-DSA-SHA2-128s, 30,000 gas for each check")}</p>
-        </section>
-      </div>
+          <section className="panel tier tier-blue">
+            <h2>{t("Cold keys")}</h2>
+            <p className="panel-lead">{t("Freeze the pool in an emergency, and reopen it afterwards.")}</p>
+            <KeyPicker
+              keys={quorum?.slh}
+              names={COLD_NAMES}
+              tone="blue"
+              picked={coldPicked}
+              onToggle={toggle(setColdPicked)}
+              disabled={!!busy}
+            />
+            <Button
+              variant="blue"
+              className="btn-block"
+              icon={frozen ? LockOpen : Lock}
+              busy={busy === "cold"}
+              disabled={locked || needCold > 0 || mustConnect}
+              onClick={toggleFreeze}
+            >
+              {busy === "cold"
+                ? t("Signing, this takes a few seconds")
+                : needCold > 0
+                  ? need(needCold)
+                  : frozen
+                    ? t("Reopen the pool")
+                    : t("Freeze the pool")}
+            </Button>
+            <TxNotice status={cold} failTitle={t("Nothing changed")}>
+              {cold?.note && <p>{cold.note}</p>}
+            </TxNotice>
+            <p className="spec">{t("SLH-DSA-SHA2-128s, 30,000 gas for each check")}</p>
+          </section>
+        </div>
+      )}
+
+      {LIVE && (
+        <TeamApproval
+          campaignId={id}
+          myKeys={myKeys}
+          setMyKeys={setMyKeys}
+          allKeys={guardianKeys}
+          onOpenFile={() => fileRef.current?.click()}
+          wallet={wallet}
+          onConnectWallet={onConnectWallet}
+          onSent={pool.reload}
+        />
+      )}
     </div>
   );
 }

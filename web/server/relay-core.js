@@ -3,10 +3,14 @@ import {
   SIGIL_SBT_ABI,
   SIGIL_VAULT_ABI,
   computeClaimDigest,
+  computeGrantPassDigest,
   computeLinkWalletDigest,
+  computePassRedeemDigest,
   computeRedeemDigest,
+  computeRevokePassDigest,
   computeRotateKeyDigest,
   computeSbtMintDigest,
+  computeSetRecoveryDigest,
 } from "../src/lib/contracts.js";
 import { verifyMLDSA65Local, verifySLHDSA128sLocal } from "../src/lib/pq.js";
 
@@ -14,6 +18,7 @@ const vaultAbi = new Interface(SIGIL_VAULT_ABI);
 const sbtAbi = new Interface(SIGIL_SBT_ABI);
 
 export const MAX_BATCH = 8;
+const MAX_RECOVER = 20;
 // Eight signed bills are about 47 KB, which is 95,000 hex characters.
 export const MAX_DATA_CHARS = 200_000;
 
@@ -55,37 +60,94 @@ function checkBill(req, vaultAddress) {
   return keyHash(req.mlDsaPubKey);
 }
 
+async function checkClaim(a, { chain, vaultAddress }) {
+  const round = await chain.campaignRound(a.campaignId);
+  const mlDsaKeyHash = keyHash(a.mlDsaPubKey);
+  requireMl(
+    a.mlDsaPubKey,
+    a.mlDsaSig,
+    computeClaimDigest({ vaultAddress, campaignId: a.campaignId, round, nullifier: a.nullifier, mlDsaKeyHash, owner: a.owner })
+  );
+  return [mlDsaKeyHash];
+}
+
+function checkBills(a, { vaultAddress }) {
+  if (a.reqs.length === 0 || a.reqs.length > MAX_BATCH) {
+    refuse(400, "BAD_BATCH", `Send between 1 and ${MAX_BATCH} bills at a time.`);
+  }
+  return [...new Set(a.reqs.map((r) => checkBill(r, vaultAddress)))];
+}
+
+/** Refuses a call that X Layer would accept but that wouldn't do anything. */
+async function mustDoSomething(name, { chain, to, data }, did) {
+  let answer;
+  try {
+    answer = vaultAbi.decodeFunctionResult(name, await chain.call(to, data))[0];
+  } catch (err) {
+    const reason = revertName(err);
+    if (reason) refuse(409, reason, `The contract would refuse this: ${reason}.`);
+    throw err;
+  }
+  if (!answer.some(did)) refuse(409, "NOTHING_PAID", "That wouldn't change anything.");
+}
+
 /**
  * The only calls the relayer will ever pay for. Each entry checks the post-quantum signature
  * in this process and returns the fingerprints of the keys involved, for rate limiting.
  */
 const ALLOWED = {
   vault: {
-    async claimVoucher(a, { chain, vaultAddress }) {
-      const round = await chain.campaignRound(a.campaignId);
-      const mlDsaKeyHash = keyHash(a.mlDsaPubKey);
-      requireMl(
-        a.mlDsaPubKey,
-        a.mlDsaSig,
-        computeClaimDigest({
-          vaultAddress,
-          campaignId: a.campaignId,
-          round,
-          nullifier: a.nullifier,
-          mlDsaKeyHash,
-          owner: a.owner,
-        })
-      );
-      return [mlDsaKeyHash];
-    },
+    claimVoucher: checkClaim,
+    claimAmount: checkClaim,
     async redeemVoucher(a, { vaultAddress }) {
       return [checkBill(a.req, vaultAddress)];
     },
-    async batchRedeemVouchers(a, { vaultAddress }) {
-      if (a.reqs.length === 0 || a.reqs.length > MAX_BATCH) {
-        refuse(400, "BAD_BATCH", `Send between 1 and ${MAX_BATCH} bills at a time.`);
+    async batchRedeemVouchers(a, context) {
+      return checkBills(a, context);
+    },
+    async settleBills(a, context) {
+      const keys = checkBills(a, context);
+      await mustDoSomething("settleBills", context, (paid) => paid);
+      return keys;
+    },
+    async grantSpendingPass(a, { chain, vaultAddress }) {
+      const { voucherId, passKeyHash, merchantLimit, maxAmount, maxUses, expiresAt } = a;
+      const nonce = await chain.voucherNonce(voucherId);
+      requireMl(
+        a.ownerMlDsaPubKey,
+        a.ownerMlDsaSig,
+        computeGrantPassDigest({ vaultAddress, voucherId, passKeyHash, merchantLimit, maxAmount, maxUses, expiresAt, nonce })
+      );
+      return [keyHash(a.ownerMlDsaPubKey)];
+    },
+    async revokeSpendingPass(a, { chain, vaultAddress }) {
+      const nonce = await chain.voucherNonce(a.voucherId);
+      requireMl(
+        a.ownerMlDsaPubKey,
+        a.ownerMlDsaSig,
+        computeRevokePassDigest({ vaultAddress, voucherId: a.voucherId, passId: a.passId, nonce })
+      );
+      return [keyHash(a.ownerMlDsaPubKey)];
+    },
+    async redeemWithPass(a, { chain, vaultAddress }) {
+      const { passId, merchant, amount, billId, deadline } = a;
+      const uses = await chain.passUses(passId);
+      requireMl(
+        a.passMlDsaPubKey,
+        a.passMlDsaSig,
+        computePassRedeemDigest({ vaultAddress, passId, merchant, amount, billId, uses, deadline })
+      );
+      return [keyHash(a.passMlDsaPubKey)];
+    },
+    /** Carries no signature: the SigilPass contract already knows which key replaced which. */
+    async recoverVouchers(a, context) {
+      if (a.campaignIds.length === 0 || a.campaignIds.length > MAX_RECOVER) {
+        refuse(400, "BAD_BATCH", `Send between 1 and ${MAX_RECOVER} campaigns at a time.`);
       }
-      return [...new Set(a.reqs.map((r) => checkBill(r, vaultAddress)))];
+      const now = (await context.chain.currentKey(a.oldKeyHash)).toLowerCase();
+      if (now === a.oldKeyHash.toLowerCase()) refuse(409, "KeyNotReplaced", "That key hasn't been replaced.");
+      await mustDoSomething("recoverVouchers", context, (moved) => moved > 0n);
+      return [now];
     },
   },
   sbt: {
@@ -101,6 +163,16 @@ const ALLOWED = {
         a.mlDsaPubKey,
         a.mlDsaSig,
         computeLinkWalletDigest({ sbtAddress, tokenId, mlDsaKeyHash, newOwner: a.newOwner, nonce })
+      );
+      return [mlDsaKeyHash];
+    },
+    async setRecoveryKey(a, { chain, sbtAddress }) {
+      const mlDsaKeyHash = keyHash(a.mlDsaPubKey);
+      const { tokenId, nonce } = await chain.passOfKey(mlDsaKeyHash);
+      requireMl(
+        a.mlDsaPubKey,
+        a.mlDsaSig,
+        computeSetRecoveryDigest({ sbtAddress, tokenId, mlDsaKeyHash, recoveryHash: a.slhDsaRecoveryHash, nonce })
       );
       return [mlDsaKeyHash];
     },
@@ -200,7 +272,7 @@ export async function relay({ body, ip }, { config, chain, limiter }) {
   const call = decodeCall(body ?? {}, config);
   await limiter.check(`ip:${network(ip)}`, config.limits.perIp);
 
-  const keys = await ALLOWED[call.target][call.name](call.args, { ...config, chain });
+  const keys = await ALLOWED[call.target][call.name](call.args, { ...config, chain, to: call.to, data: body.data });
   for (const key of keys) await limiter.check(`key:${key}`, config.limits.perKey);
 
   const fingerprint = keccak256(body.data);

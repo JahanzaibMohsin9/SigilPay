@@ -90,13 +90,22 @@ vaultCall("Approve a shop, 2 of 3 ML-DSA-65", "guardianSetMerchant", [
 ]);
 
 const spend = each / 4n;
-const bill = (label, nonce) => {
-  const b = { voucherId, merchant: shop, amount: spend, billId: id(label), nonce, deadline: later };
-  const [mlDsaPubKey, mlDsaSig] = signedBy(user, sigil.computeRedeemDigest({ vaultAddress, ...b }));
+const bill = (label, nonce, amount = spend, key = user) => {
+  const from = sigil.computeVoucherId(1, key.fingerprint);
+  const b = { voucherId: from, merchant: shop, amount, billId: id(label), nonce, deadline: later };
+  const [mlDsaPubKey, mlDsaSig] = signedBy(key, sigil.computeRedeemDigest({ vaultAddress, ...b }));
   return { ...b, mlDsaPubKey, mlDsaSig };
 };
 vaultCall("Pay a bill", "redeemVoucher", [bill("one", 0)]);
 vaultCall("Settle two offline bills together", "batchRedeemVouchers", [[bill("two", 1), bill("three", 2)]]);
+
+vaultCall(
+  "Settle a good bill and skip one that can't be paid",
+  "settleBills",
+  [[bill("too much", sigil.ANY_ORDER, each), bill("any order", sigil.ANY_ORDER, each / 16n)]],
+  { returns: ([paid]) => !paid[0] && paid[1] }
+);
+vaultCall("Refuse the same bill twice", "redeemVoucher", [bill("any order", sigil.ANY_ORDER, 1n)], { fails: "BillAlreadySettled" });
 
 const passId = sigil.computePassId(voucherId, passKey.fingerprint);
 const terms = { merchantLimit: shop, maxAmount: spend, maxUses: 2, expiresAt: later };
@@ -145,6 +154,44 @@ sbtCall("Recover with SLH-DSA", "rotateKeyWithSLHDSA", [
 ]);
 const mint = sigil.computeSbtMintDigest({ sbtAddress, recipient: browser, mlDsaKeyHash: user.fingerprint });
 sbtCall("Refuse the retired key", "mintWithProof", [browser, ...signedBy(user, mint)], { fails: "KeyRetired" });
+vaultCall("Move the old key's vouchers to the new key", "recoverVouchers", [user.fingerprint, [1]], {
+  returns: ([moved]) => moved[0] === each / 16n,
+});
+vaultCall("Pay with the new key", "redeemVoucher", [bill("after recovery", sigil.ANY_ORDER, each / 16n, next)]);
+
+// A private campaign where each person gets their own amount.
+const list = (round) =>
+  sigil.privateList({ campaignId: 2, round, secrets: [`first-${round}`, `second-${round}`], amounts: [each * 2n, each / 2n] });
+const claimListed = (round, amount) => {
+  const { nullifier: n, proof } = list(round);
+  const digest = sigil.computeClaimDigest({
+    vaultAddress, campaignId: 2, round, nullifier: n, mlDsaKeyHash: next.fingerprint, owner: browser,
+  });
+  return [2, n, proof, amount, browser, ...signedBy(next, digest)];
+};
+const privateParams = sigil.campaignParams({
+  title: "Private dry run",
+  voucherAmount: each,
+  expiresAt: later,
+  accessCode: "",
+  guardians,
+  merchants: [],
+  open: true,
+  funding,
+  merkleRoot: list(1).root,
+});
+vaultCall("Refuse a campaign number that isn't next", "createCampaignAs", [7, privateParams], { value: funding, fails: "CampaignNumberTaken" });
+vaultCall("Create a private campaign", "createCampaignAs", [2, privateParams], { value: funding });
+vaultCall("Refuse more than the listed amount", "claimAmount", claimListed(1, each * 3n), { fails: "InvalidMerkleProof" });
+vaultCall("Claim the listed amount", "claimAmount", claimListed(1, each * 2n));
+const roundDigest = sigil.computeGuardianDigest({
+  vaultAddress, campaignId: 2, nonce: 0, actionHash: sigil.actions.advanceRound(list(2).root),
+});
+vaultCall("Start a new round, 2 of 3 ML-DSA-65", "guardianAdvanceRound", [2, list(2).root, sigil.everydayPair(guardians.ml, roundDigest)]);
+vaultCall("Refuse a code from the old round", "claimAmount", claimListed(1, each * 2n), { fails: "InvalidMerkleProof" });
+vaultCall("Claim again in the new round", "claimAmount", claimListed(2, each * 2n));
+vaultCall("The private campaign balances", "checkAccountingInvariant", [2], { returns: ([ok]) => ok });
+
 sbtCall("Draw the card onchain", "tokenURI", [1]);
 sbtCall("Read the new owner", "ownerOf", [1], { returns: ([owner]) => owner.toLowerCase() === wallet });
 vaultCall("Books balance", "checkAccountingInvariant", [1], { returns: ([ok]) => ok });
@@ -179,7 +226,7 @@ steps.forEach((s, i) => {
     pass = s.returns(s.abi.decodeFunctionResult(name, results[i]));
   }
   if (!pass) failed++;
-  console.log(`${pass ? "PASS" : "FAIL"}  ${s.label.padEnd(42)} ${String(gasUsed[i]).padStart(9)} gas  ${note}`);
+  console.log(`${pass ? "PASS" : "FAIL"}  ${s.label.padEnd(50)} ${String(gasUsed[i]).padStart(9)} gas  ${note}`);
 });
 console.log(`\n${steps.length - failed} of ${steps.length} passed on X Layer Mainnet's precompiles. Nothing was sent.`);
 process.exitCode = failed ? 1 : 0;

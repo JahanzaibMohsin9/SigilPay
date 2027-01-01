@@ -71,5 +71,7 @@ export function parseClaimUrlParams(searchString, hash = "") {
     campaign: params.get("campaign") || "",
     code: params.get("code") || "",
     proof: parseProof(params.get("proof")),
+    // Only on lists that give each person their own amount, in the token's smallest unit.
+    amount: /^[1-9]\d{0,77}$/.test(params.get("amount") || "") ? params.get("amount") : "",
   };
 }

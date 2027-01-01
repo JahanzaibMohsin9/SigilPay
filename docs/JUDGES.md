@@ -12,6 +12,8 @@ You don't need a wallet, OKB or an account. Everything below runs on X Layer Mai
 
 If the public campaign has run out, steps 1, 2 and the commands below still work.
 
+**With a second phone:** open the [till](https://sigilpay-xlayer.vercel.app/?tab=till) on one and press **Create bill**. Scan the code with the other, which needs a voucher, and pay. The till turns to **Paid** by itself.
+
 ## Try to break it
 
 | Attack | Where | What should happen |
@@ -41,20 +43,25 @@ npm install
 npm run judge            # 8 checks against the deployed contracts
 npm run simulate         # claim, pay and link a wallet on the live contracts, read-only
 npm run probe:pq         # both post-quantum precompiles, real and forged
-npm run dry-run          # 21 contract actions on the real precompiles
-npm run contracts:test   # 29 contract tests
+npm run dry-run          # 33 contract actions on the real precompiles
+npm run contracts:test   # 39 contract tests
+npm run agent:test       # the payment tool for AI agents
 ```
 
 `npm run judge` should end with `Summary: 8 passed, 0 failed, 0 skipped`. It checks that the deployed vault accepts real ML-DSA-65 and SLH-DSA signatures and refuses forged ones, and that the public campaign's books balance exactly.
 
-`npm run dry-run` includes four actions that must fail: a forged claim, a repeated claim, an overspent pass and a retired key.
+`npm run dry-run` includes eight actions that must fail: a forged claim, a repeated claim, a repeated bill, an overspent pass, a retired key, a campaign number that isn't next, more than a listed amount and a code from an old round.
 
 ## Contracts
 
-| Contract | Address | Source |
+<!-- contracts:start -->
+
+| Contract | Address | Verified source |
 | --- | --- | --- |
-| SigilVault | [`0x6D3D077c3088200143606819Ef31456D16B0061D`](https://www.oklink.com/x-layer/address/0x6D3D077c3088200143606819Ef31456D16B0061D) | [Sourcify, exact match](https://repo.sourcify.dev/196/0x6D3D077c3088200143606819Ef31456D16B0061D) |
-| SigilPassSBT | [`0xd84C4619041FDa3ec7A57699d2D9e50dAC45CB53`](https://www.oklink.com/x-layer/address/0xd84C4619041FDa3ec7A57699d2D9e50dAC45CB53) | [Sourcify, exact match](https://repo.sourcify.dev/196/0xd84C4619041FDa3ec7A57699d2D9e50dAC45CB53) |
+| SigilVault | [`0x6D3D077c3088200143606819Ef31456D16B0061D`](https://www.oklink.com/x-layer/address/0x6D3D077c3088200143606819Ef31456D16B0061D) | [Sourcify](https://repo.sourcify.dev/196/0x6D3D077c3088200143606819Ef31456D16B0061D) |
+| SigilPassSBT | [`0xd84C4619041FDa3ec7A57699d2D9e50dAC45CB53`](https://www.oklink.com/x-layer/address/0xd84C4619041FDa3ec7A57699d2D9e50dAC45CB53) | [Sourcify](https://repo.sourcify.dev/196/0xd84C4619041FDa3ec7A57699d2D9e50dAC45CB53) |
+
+<!-- contracts:end -->
 
 The [README](../README.md#live-on-x-layer-mainnet) links one real transaction for every feature, including a 2-of-3 cold freeze, recovery with a paper key and a refund that leaves 0 wei behind.
 
@@ -62,5 +69,5 @@ The [README](../README.md#live-on-x-layer-mainnet) links one real transaction fo
 
 - SigilPasses No. 1 and No. 2 came from our own proof run. Later ones came from the public campaign.
 - The demo shop is ours.
-- The contracts haven't had an independent audit. Our own review found five issues in the live pair. They're fixed in this repository but not yet deployed, and [the architecture notes](ARCHITECTURE.md#7-known-issues-in-the-deployed-contracts) describe each one.
-- So `contracts:test` and `dry-run` test the newer source, while `judge` and `simulate` test what's live.
+- The contracts haven't had an independent audit. Our own review found five issues in version 1, [listed here](ARCHITECTURE.md#7-known-issues-in-version-1), and version 2 fixes them. The [README](../README.md#live-on-x-layer-mainnet) says which version is live.
+- `contracts:test` and `dry-run` test the source in this repository, while `judge` and `simulate` test what's live.

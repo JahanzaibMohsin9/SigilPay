@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Download, Link2, LifeBuoy, Printer, ScrollText } from "lucide-react";
+import { Download, Link2, LifeBuoy, Undo2, WalletCards, Printer, ScrollText } from "lucide-react";
 import { ZeroHash, getBytes } from "ethers";
 import {
   commitPendingIdentity,
@@ -12,14 +12,22 @@ import { generateSLHAsync, signSLHAsync } from "../lib/slhAsync.js";
 import { decodeRecoveryCode, encodeRecoveryCode, newRecoveryEntropy, recoverySeed } from "../lib/recovery.js";
 import { computeLinkWalletDigest, computeRotateKeyDigest, computeSetRecoveryDigest } from "../lib/contracts.js";
 import { DEPLOYED, readAddress, shortAddr, verifyMLDSA65OnChain, verifySLHDSAOnChain } from "../lib/xlayer.js";
-import { LIVE, SendError, browserAddress, loadPass, loadPassById, read, send } from "../lib/live.js";
+import { LIVE, SendError, browserAddress, loadPass, loadPassById, loadVouchersOf, read, send, vaultVersion } from "../lib/live.js";
+import { savedList, storage } from "../lib/storage.js";
+import { useLive } from "../lib/useLive.js";
 import { download } from "../lib/download.js";
 import { t } from "../lib/i18n.js";
-import { Button, Field, Hash, SectionHead, Tag, TxNotice, friendlyError, nextPaint } from "./ui.jsx";
+import { Button, Field, Hash, Notice, SectionHead, Tag, TxNotice, friendlyError, nextPaint } from "./ui.jsx";
 
 const DEMO_SBT = "0x0000000000000000000000000000000000005B71";
 const NOT_DEPLOYED = () =>
   t("Checked on mainnet. Nothing changed onchain, because this demo isn't connected to a deployed contract.");
+
+/** Keys this browser replaced with a paper backup, so their vouchers can still be moved after a reload. */
+const REPLACED_KEY = `sigilpay.replaced.${DEPLOYED.vaultAddress.toLowerCase()}`;
+const replacedKeys = () => savedList(REPLACED_KEY);
+/** The relayer moves this many vouchers in one transaction. */
+const MOVE_BATCH = 20;
 
 /** Wallet linking, the paper backup, and getting a pass back with it. */
 export default function PassCare({ identity, setIdentity, wallet, onConnectWallet, pass, onChanged }) {
@@ -44,6 +52,18 @@ export default function PassCare({ identity, setIdentity, wallet, onConnectWalle
   const hasBackup = Boolean(pass?.recoveryHash);
   const lastGroup = backup?.code.slice(-4) ?? "";
   const confirmed = typed.trim().toUpperCase() === lastGroup;
+
+  const carries = useLive(async () => (await vaultVersion()) >= 2, []).data;
+  const behind = useLive(async () => {
+    if ((await vaultVersion()) < 2) return 0;
+    const lists = await Promise.all(replacedKeys().map(loadVouchersOf));
+    return lists.flat().filter((v) => v.balance > 0n).length;
+  }, [identity.fingerprint]);
+  const stranger = useLive(async () => {
+    if (!wallet || (await vaultVersion()) < 2) return false;
+    const held = await read.sbt.tokenOfOwner(wallet.address);
+    return held !== 0n && held !== (pass?.tokenId ?? 0n);
+  }, [wallet?.address, String(pass?.tokenId ?? "")]);
 
   // A different key means a different pass, so nothing shown here still applies.
   useEffect(() => {
@@ -197,14 +217,18 @@ export default function PassCare({ identity, setIdentity, wallet, onConnectWalle
           wallet,
           onHash: (h) => setRecoverStatus({ hash: (hash = h) }),
         });
+        storage.set(REPLACED_KEY, JSON.stringify([target.keyHash, ...replacedKeys()]));
         setIdentity(commitPendingIdentity(fresh));
-        setRecoverStatus({
-          hash,
-          done: t("Your SigilPass is back"),
-          note: t("It now uses a new key in this browser. The old key can't be used with SigilPass again."),
-        });
         setCode("");
         setRecovering(false);
+        const back = t("It now uses a new key in this browser. The old key can't be used with SigilPass again.");
+        setRecoverStatus({ hash, done: t("Your SigilPass is back"), note: back });
+        if ((await vaultVersion()) >= 2) {
+          // The pass is safe by now. If this part fails, a button offers it again.
+          const moved = await moveVouchers([target.keyHash], () => {}).catch(() => -1);
+          if (moved > 0) setRecoverStatus({ hash, done: t("Your SigilPass and vouchers are back"), note: back });
+          else if (moved < 0) behind.reload();
+        }
         onChanged();
       } else {
         const msg = getBytes(digest);
@@ -217,6 +241,52 @@ export default function PassCare({ identity, setIdentity, wallet, onConnectWalle
       }
     } catch (err) {
       setRecoverStatus({ hash, error: friendlyError(err) });
+    } finally {
+      setBusy("");
+    }
+  }
+
+  /** Brings the vouchers of a replaced key over to the key that replaced it. */
+  async function moveVouchers(oldKeys, onHash) {
+    let moved = 0;
+    for (const oldKey of oldKeys) {
+      const ids = (await loadVouchersOf(oldKey)).filter((v) => v.balance > 0n).map((v) => v.campaignId);
+      for (let i = 0; i < ids.length; i += MOVE_BATCH) {
+        await send({ contract: "vault", call: "recoverVouchers", args: [oldKey, ids.slice(i, i + MOVE_BATCH)], wallet, onHash });
+      }
+      moved += ids.length;
+    }
+    storage.remove(REPLACED_KEY);
+    return moved;
+  }
+
+  async function handleMove() {
+    setBusy("move");
+    setRecoverStatus(null);
+    let hash = "";
+    try {
+      await moveVouchers(replacedKeys(), (h) => setRecoverStatus({ hash: (hash = h) }));
+      setRecoverStatus({ hash, done: t("Your vouchers are on your new key") });
+      behind.reload();
+      onChanged();
+    } catch (err) {
+      setRecoverStatus({ hash, error: friendlyError(err) });
+    } finally {
+      setBusy("");
+    }
+  }
+
+  /** Gets rid of a pass that someone else put on the connected wallet. */
+  async function handleReturn() {
+    setBusy("return");
+    setLinkStatus(null);
+    let hash = "";
+    try {
+      await send({ contract: "sbt", call: "returnPass", args: [], wallet, onHash: (h) => setLinkStatus({ hash: (hash = h) }) });
+      setLinkStatus({ hash, done: t("Sent back. Your wallet can hold your own pass now.") });
+      stranger.reload();
+    } catch (err) {
+      setLinkStatus({ hash, error: friendlyError(err) });
     } finally {
       setBusy("");
     }
@@ -288,6 +358,16 @@ export default function PassCare({ identity, setIdentity, wallet, onConnectWalle
               </form>
             )}
             {needsPass && <p className="care-note">{t("Claim a voucher or mint a SigilPass first.")}</p>}
+            {stranger.data && (
+              <Notice title={t("Your wallet holds a pass for a different key")}>
+                <p>{t("A wallet can hold one pass. If this one isn't yours, send it back to make room.")}</p>
+                <div className="actions">
+                  <Button small icon={Undo2} busy={busy === "return"} disabled={!!busy} onClick={handleReturn}>
+                    {t("Send it back")}
+                  </Button>
+                </div>
+              </Notice>
+            )}
             <TxNotice status={linkStatus} failTitle={t("The wallet wasn't linked")}>
               {linkStatus?.note && <p>{linkStatus.note}</p>}
             </TxNotice>
@@ -360,13 +440,24 @@ export default function PassCare({ identity, setIdentity, wallet, onConnectWalle
                 </Button>
               </div>
             )}
-            <TxNotice status={recoverStatus} failTitle={t("The pass wasn't recovered")}>
+            {behind.data > 0 && busy !== "recover" && (
+              <Notice title={t("Some vouchers are still on your old key")}>
+                <div className="actions">
+                  <Button small icon={WalletCards} busy={busy === "move"} disabled={!!busy} onClick={handleMove}>
+                    {t("Move them to your new key")}
+                  </Button>
+                </div>
+              </Notice>
+            )}
+            <TxNotice status={recoverStatus} failTitle={t("That didn't go through")}>
               {recoverStatus?.note && <p>{recoverStatus.note}</p>}
             </TxNotice>
           </div>
         </div>
         <p className="care-note">
-          {t("Recovery moves the pass. Vouchers stay with the key that claimed them, so back up your key as well.")}
+          {carries
+            ? t("Recovery brings back your pass and your vouchers. Spending passes you gave out stop working.")
+            : t("Recovery moves the pass. Vouchers stay with the key that claimed them, so back up your key as well.")}
         </p>
       </section>
 
@@ -415,19 +506,10 @@ export default function PassCare({ identity, setIdentity, wallet, onConnectWalle
                 onChange={(e) => setTyped(e.target.value)}
               />
             </Field>
-            {LIVE && !wallet && (
-              <p className="care-note">{t("Turning it on needs a wallet with a little OKB. The free relayer doesn't cover this step.")}</p>
-            )}
             <div className="actions">
-              {LIVE && !wallet ? (
-                <Button variant="blue" onClick={onConnectWallet}>
-                  {t("Connect a wallet")}
-                </Button>
-              ) : (
-                <Button variant="blue" busy={busy === "backup"} disabled={!!busy || !confirmed} onClick={handleTurnOnBackup}>
-                  {busy === "backup" ? t("Turning it on") : t("Turn on paper backup")}
-                </Button>
-              )}
+              <Button variant="blue" busy={busy === "backup"} disabled={!!busy || !confirmed} onClick={handleTurnOnBackup}>
+                {busy === "backup" ? t("Turning it on") : t("Turn on paper backup")}
+              </Button>
               <Button disabled={!!busy} onClick={() => setBackup(null)}>
                 {t("Discard this code")}
               </Button>

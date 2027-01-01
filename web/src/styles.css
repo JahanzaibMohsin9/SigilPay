@@ -2107,8 +2107,9 @@ tfoot td {
 
 .phone-screen img,
 .phone-screen .qr-blank {
-  width: 204px;
-  height: 204px;
+  width: min(100%, 244px);
+  height: auto;
+  aspect-ratio: 1;
   margin: 18px 0 14px;
 }
 
@@ -3159,4 +3160,318 @@ tfoot td {
 
 .share-drop > * {
   margin: 0 !important;
+}
+
+/* Paying from a phone */
+.page-loading {
+  min-height: 60vh;
+}
+
+.scanner {
+  display: grid;
+  justify-items: center;
+  gap: 14px;
+  text-align: center;
+}
+
+.scanner video {
+  width: 100%;
+  max-height: 420px;
+  aspect-ratio: 1;
+  border-radius: var(--r-md);
+  background: var(--ink);
+  object-fit: cover;
+}
+
+.scan-idle {
+  display: grid;
+  justify-items: center;
+  gap: 14px;
+  padding: 28px 0;
+  color: var(--ink-2);
+  text-align: center;
+}
+
+.scan-idle > svg {
+  color: var(--green);
+}
+
+.show-code {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  text-align: center;
+}
+
+.show-code p {
+  color: var(--ink-2);
+  font-size: 0.9375rem;
+}
+
+.looping-qr {
+  display: block;
+  width: min(100%, 380px);
+  aspect-ratio: 1;
+  image-rendering: pixelated;
+}
+
+.bill-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.bill-card-top h2 {
+  overflow-wrap: anywhere;
+}
+
+.bill-amount {
+  font-size: clamp(2rem, 8vw, 2.75rem);
+  font-stretch: 116%;
+  font-weight: 740;
+  letter-spacing: -0.035em;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.held,
+.history,
+.approvals,
+.sponsor-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.held li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 0;
+  border-top: 1px solid var(--line);
+}
+
+.held li:first-child {
+  border-top: 0;
+}
+
+.held strong {
+  font-size: 1.125rem;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.held p,
+.history p {
+  color: var(--ink-2);
+  font-size: 0.9375rem;
+  overflow-wrap: anywhere;
+}
+
+.history li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(150px, auto);
+  align-items: center;
+  gap: 6px 20px;
+  padding: 14px 24px;
+  border-bottom: 1px solid var(--line);
+}
+
+.history li:last-child {
+  border-bottom: 0;
+}
+
+.history-state {
+  display: grid;
+  justify-items: end;
+  gap: 4px;
+  font-size: 0.875rem;
+}
+
+.phone-wait {
+  margin-bottom: 14px;
+  color: var(--ink-2);
+  font-size: 0.9375rem;
+}
+
+.phone-screen .phone-wait + .btn + .link {
+  margin-top: 12px;
+  font-size: 0.875rem;
+}
+
+.phone-screen .scanner {
+  margin: auto 0;
+}
+
+.phone-paid svg {
+  color: var(--green);
+}
+
+.phone-paid strong {
+  font-size: 1.75rem;
+}
+
+.pass-pay {
+  display: flex;
+  gap: 8px;
+}
+
+.pass-pay .input {
+  width: 110px;
+}
+
+/* Campaign insights */
+.money-bar {
+  display: flex;
+  gap: 3px;
+  height: 18px;
+  overflow: hidden;
+  border-radius: var(--r-sm);
+}
+
+.money-bar i {
+  min-width: 4px;
+}
+
+.money-wait {
+  background: var(--line-strong);
+}
+
+.money-held {
+  background: var(--green);
+}
+
+.money-paid {
+  background: var(--blue);
+}
+
+.money-fees {
+  background: var(--amber);
+}
+
+.money-back {
+  background: var(--ink-3);
+}
+
+.money-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 16px 24px;
+}
+
+.money-list dt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink-3);
+  font-size: 0.875rem;
+}
+
+.money-list dt i {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+}
+
+.money-list dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  font-weight: 640;
+  overflow-wrap: anywhere;
+}
+
+.sponsor-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+
+/* Guardians on different devices */
+.ask-text {
+  font-size: 1.125rem;
+  font-weight: 620;
+  overflow-wrap: anywhere;
+}
+
+.approvals li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  color: var(--ink-3);
+}
+
+.approvals .guardian-check {
+  position: static;
+}
+
+.approvals .is-on {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.approvals .is-on .guardian-check {
+  border-color: var(--green);
+  background: var(--green);
+  color: #fff;
+}
+
+@media (max-width: 560px) {
+  .history li {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .history-state {
+    grid-column: 1 / -1;
+    justify-items: start;
+  }
+
+  .nav button {
+    padding-inline: 2px;
+    font-size: 0.6875rem;
+  }
+}
+
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  cursor: pointer;
+}
+
+.check-row input {
+  width: 20px;
+  height: 20px;
+  accent-color: var(--green);
+}
+
+.bill-card {
+  display: grid;
+  gap: 16px;
+}
+
+.icon-btn {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin: -8px -8px 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: none;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.icon-btn:hover {
+  background: var(--ground);
+  color: var(--ink);
 }

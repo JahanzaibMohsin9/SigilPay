@@ -31,6 +31,11 @@ export function createChain({ rpcUrl, chainId, privateKey, vaultAddress, sbtAddr
         throw err;
       }
     },
+    passUses: async (passId) => (await vault.spendingPasses(passId)).uses,
+    voucherNonce: async (voucherId) => (await vault.vouchers(voucherId)).nonce,
+    currentKey: (mlDsaKeyHash) => sbt.currentKey(mlDsaKeyHash),
+    /** What a call would return if it were sent now. */
+    call: (to, data) => provider.call({ from: wallet.address, to, data }),
     estimateGas: (to, data) => provider.estimateGas({ from: wallet.address, to, data }),
     async funds() {
       const [gasPrice, balance] = await Promise.all([

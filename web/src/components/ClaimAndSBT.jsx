@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Download, RefreshCw, ShieldCheck, Ticket, Upload } from "lucide-react";
+import { Download, RefreshCw, ShieldCheck, Store, Ticket, Upload } from "lucide-react";
 import { getBytes } from "ethers";
 import { signMLDSA65, exportIdentityBackup, readIdentityBackup, rotateBrowserIdentity, storeIdentity } from "../lib/pq.js";
 import { DEPLOYED, verifyMLDSA65OnChain, toXkoAddress } from "../lib/xlayer.js";
@@ -9,11 +9,10 @@ import { buildSigilPassSvg, parseClaimUrlParams } from "../lib/sbtSvg.js";
 import { LIVE, amountText, browserAddress, loadCampaign, loadPass, loadVoucher, read, send } from "../lib/live.js";
 import { useLive } from "../lib/useLive.js";
 import { download } from "../lib/download.js";
-import { getLang, t } from "../lib/i18n.js";
+import { t } from "../lib/i18n.js";
 import PassCare from "./PassCare.jsx";
 import QuickSpend from "./QuickSpend.jsx";
 import ShareDrop from "./ShareDrop.jsx";
-import SpendingPasses from "./SpendingPasses.jsx";
 import {
   Button,
   CopyButton,
@@ -25,6 +24,7 @@ import {
   Stamp,
   TxNotice,
   Voucher,
+  dateText,
   friendlyError,
   nextPaint,
   pause,
@@ -35,16 +35,9 @@ import {
 const DEMO_VAULT = "0x0000000000000000000000000000000000005161";
 const DEMO_SBT = "0x0000000000000000000000000000000000005B71";
 
-export const dateText = (unix) =>
-  new Date(unix * 1000).toLocaleDateString(getLang() === "zh" ? "zh-CN" : "en-GB", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-  });
-
 const linkInUrl = () => parseClaimUrlParams(window.location.search, window.location.hash);
 
-export default function ClaimAndSBT({ identity, setIdentity, wallet, onConnectWallet }) {
+export default function ClaimAndSBT({ identity, setIdentity, wallet, onConnectWallet, onNavigate }) {
   const toast = useToast();
   const [link, setLink] = useState(linkInUrl);
   const [campaignId, setCampaignId] = useState(link.campaign || String(DEPLOYED.demoCampaignId || 1));
@@ -85,6 +78,7 @@ export default function ClaimAndSBT({ identity, setIdentity, wallet, onConnectWa
     return { campaign, voucher, taken };
   }, [id, fingerprint]);
   const code = accessCode.trim();
+  const ownAmount = link.amount && link.campaign === id ? BigInt(link.amount) : 0n;
   const isPrivate = Boolean(pool.data?.campaign.isPrivate);
   // On a private list each code works once, whoever uses it.
   const codeUsed = useLive(
@@ -236,12 +230,12 @@ export default function ClaimAndSBT({ identity, setIdentity, wallet, onConnectWa
       if (LIVE) {
         await send({
           contract: "vault",
-          call: "claimVoucher",
+          call: target.isPrivate && link.amount ? "claimAmount" : "claimVoucher",
           args: [
             id,
             nullifier,
             target.isPrivate ? link.proof : [],
-            target.isPrivate ? "" : code,
+            target.isPrivate && link.amount ? link.amount : target.isPrivate ? "" : code,
             activeAddress,
             identity.publicKeyHex,
             signatureHex,
@@ -360,7 +354,7 @@ export default function ClaimAndSBT({ identity, setIdentity, wallet, onConnectWa
               serial={held ? shortHash(voucherId, 8, 4) : t("Not claimed yet")}
               value={
                 campaign
-                  ? amountText(held ? voucher.balance : campaign.voucherAmount, campaign.decimals)
+                  ? amountText(held ? voucher.balance : ownAmount || campaign.voucherAmount, campaign.decimals)
                   : t("No. {number}", { number: campaignOk ? id : "?" })
               }
               unit={campaign?.symbol}
@@ -372,6 +366,11 @@ export default function ClaimAndSBT({ identity, setIdentity, wallet, onConnectWa
           </div>
           {held && (
             <div className="actions">
+              {LIVE && (
+                <Button small icon={Store} onClick={() => onNavigate("pay")}>
+                  {t("Pay a shop with it")}
+                </Button>
+              )}
               <CopyButton text={voucherId} label={t("Copy voucher number")} />
             </div>
           )}
@@ -490,14 +489,6 @@ export default function ClaimAndSBT({ identity, setIdentity, wallet, onConnectWa
         wallet={wallet}
         onConnectWallet={onConnectWallet}
         pass={pass}
-        onChanged={reload}
-      />
-      <SpendingPasses
-        identity={identity}
-        wallet={wallet}
-        onConnectWallet={onConnectWallet}
-        campaign={campaign}
-        voucher={voucher}
         onChanged={reload}
       />
     </div>

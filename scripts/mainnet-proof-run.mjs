@@ -26,6 +26,10 @@ const deployer = new Wallet(needKey("DEPLOYER_PRIVATE_KEY"), provider);
 const vaultAbi = new Interface(sigil.SIGIL_VAULT_ABI);
 const vault = new Contract(vaultAddress, sigil.SIGIL_VAULT_ABI, provider);
 const sbt = new Contract(sbtAddress, sigil.SIGIL_SBT_ABI, provider);
+if ((await sigil.versionOf(vaultAddress)) < sigil.VAULT_VERSION) {
+  console.error("deployment.mainnet.json still points at the older contracts. Run: npm run release");
+  process.exit(1);
+}
 
 // ---- Saved progress ----
 
@@ -110,17 +114,24 @@ const each = parseEther(process.env.PROOF_VOUCHER_OKB || "0.0005");
 const vouchers = BigInt(process.env.PROOF_VOUCHERS || 40);
 const pool = each * vouchers;
 const relayerKey = process.env.RELAYER_PRIVATE_KEY ? new Wallet(needKey("RELAYER_PRIVATE_KEY")) : null;
-const relayerFund = relayerKey ? parseEther(process.env.RELAYER_FUND_OKB || "0.01") : 0n;
+const relayerTarget = parseEther(process.env.RELAYER_FUND_OKB || "0.01");
+// A relayer that still has most of its gas money doesn't get more.
+const relayerShort = relayerKey && (await provider.getBalance(relayerKey.address)) < relayerTarget / 2n;
+const relayerFund = relayerShort || state.steps.fundRelayer ? relayerTarget : 0n;
 // Odd amounts on purpose, so the refund has a remainder to deal with.
 const stakes = [300_000_000_000_007n, 200_000_000_000_011n, 100_000_000_000_013n];
 const smallVoucher = 50_000_000_000_003n;
 const helperGas = parseEther("0.0002");
+const privateAmounts = [each / 5n, each / 10n];
+const privatePool = privateAmounts[0] + privateAmounts[1];
 
 const balance = await provider.getBalance(deployer.address);
-const need = pool + relayerFund + stakes.reduce((a, b) => a + b, 0n) + helperGas * 2n + parseEther("0.002");
+const need = pool + privatePool + relayerFund + stakes.reduce((a, b) => a + b, 0n) + helperGas * 2n + parseEther("0.002");
 console.log(`Deployer ${deployer.address} holds ${formatEther(balance)} OKB.`);
 console.log(`Public campaign: ${vouchers} vouchers of ${formatEther(each)} OKB, ${formatEther(pool)} OKB in all.`);
-console.log(relayerKey ? `Relayer ${relayerKey.address} gets ${formatEther(relayerFund)} OKB for gas.` : "No RELAYER_PRIVATE_KEY in .env, so the relayer isn't funded.");
+if (!relayerKey) console.log("No RELAYER_PRIVATE_KEY in .env, so the relayer isn't funded.");
+else if (relayerFund) console.log(`Relayer ${relayerKey.address} gets ${formatEther(relayerFund)} OKB for gas.`);
+else console.log(`Relayer ${relayerKey.address} already has enough OKB for gas.`);
 if (Object.keys(state.steps).length === 0) {
   if (balance < need) {
     console.error(`This needs about ${formatEther(need)} OKB. Top up, or lower PROOF_VOUCHERS in .env.`);
@@ -172,7 +183,7 @@ const created = await step("createCampaign", "Create and fund the public campaig
 );
 const campaignId = await createdCampaign(created);
 
-if (relayerKey) {
+if (relayerFund) {
   await step("fundRelayer", "Fund the relayer", () => ({ to: relayerKey.address, value: relayerFund }));
 }
 
@@ -204,6 +215,12 @@ check(shopGot === spend - (spend * 50n) / 10000n, `the shop received ${formatEth
 await step("batchRedeem", "Settle two offline bills together", () =>
   vaultTx("batchRedeemVouchers", [[bill("two", each / 10n, 1), bill("three", each / 10n, 2)]])
 );
+
+const settled = await step("settleBills", "Settle a good bill and skip one that can't be paid", () =>
+  vaultTx("settleBills", [[bill("too much", each, sigil.ANY_ORDER), bill("any order", each / 20n, sigil.ANY_ORDER)]])
+);
+const settledLogs = (await provider.getTransactionReceipt(settled.hash)).logs.map((log) => vaultAbi.parseLog(log)?.name);
+check(settledLogs.includes("BillSkipped") && settledLogs.includes("VoucherRedeemed"), "the good bill was paid and the other was skipped");
 
 // ---- Spending pass ----
 
@@ -286,6 +303,50 @@ check((await sbt.ownerOf(pass.tokenId)) === linkedWallet, "the linked wallet hol
 check((await sbt.tokenOfKeyHash(newKey.fingerprint)) === BigInt(pass.tokenId), "the new key controls the pass");
 check(await sbt.retiredKey(user.fingerprint), "the old key is retired");
 
+const moved = await step("recoverVouchers", "Move the old key's vouchers to the new key", () =>
+  vaultTx("recoverVouchers", [user.fingerprint, [campaignId]])
+);
+const newVoucher = await vault.vouchers(sigil.computeVoucherId(campaignId, newKey.fingerprint), { blockTag: moved.block });
+check(newVoucher.balance > 0n, `the new key holds the ${formatEther(newVoucher.balance)} OKB that was left`);
+
+// ---- A private list with an amount for each person ----
+
+const list = (id) => sigil.privateList({ campaignId: id, round: 1, secrets: [hexlify(seed("code-1", 16)), hexlify(seed("code-2", 16))], amounts: privateAmounts });
+const privateCreated = await step("createPrivateCampaign", "Create a private campaign with set amounts", async () => {
+  const expected = await vault.nextCampaignId();
+  return vaultTx(
+    "createCampaignAs",
+    [
+      expected,
+      sigil.campaignParams({
+        title: "Private list proof",
+        voucherAmount: privateAmounts[0],
+        expiresAt: now() + 7 * 86400,
+        accessCode: "",
+        guardians,
+        merchants: [],
+        open: true,
+        funding: privatePool,
+        merkleRoot: list(expected).root,
+      }),
+    ],
+    privatePool
+  );
+});
+const privateId = await createdCampaign(privateCreated);
+await step("claimAmount", "Claim the amount on the list", () => {
+  const { nullifier, proof, amount } = list(privateId);
+  const digest = sigil.computeClaimDigest({
+    vaultAddress,
+    campaignId: privateId,
+    round: 1,
+    nullifier,
+    mlDsaKeyHash: newKey.fingerprint,
+    owner: linkedWallet,
+  });
+  return vaultTx("claimAmount", [privateId, nullifier, proof, amount, linkedWallet, ...signedBy(newKey, digest)]);
+});
+
 // ---- Three sponsors and an exact refund ----
 
 const sponsors = [deployer, helper("sponsor-2"), helper("sponsor-3")];
@@ -343,7 +404,7 @@ const unclaimed = stakes.reduce((a, b) => a + b, 0n) - smallVoucher;
 const after = await vault.getCampaign(refundId);
 check(after.totalRefunded === unclaimed && after.unclaimedBalance === 0n, `${unclaimed} wei refunded and 0 wei left behind`);
 check(returned === unclaimed, "the three sponsors received exactly that amount");
-for (const c of [campaignId, refundId]) {
+for (const c of [campaignId, privateId, refundId]) {
   const [ok, lhs] = await vault.checkAccountingInvariant(c);
   check(ok, `campaign ${c} balances at ${lhs} wei`);
 }

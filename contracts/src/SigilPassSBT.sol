@@ -23,8 +23,8 @@ interface IERC5192 {
  *    also send back a pass it didn't ask for with `returnPass`. Nothing else changes a pass's
  *    address: ERC-721 transfers and approvals always revert.
  *  - `setRecoveryKey` + `rotateKeyWithSLHDSA` replace a lost or stolen ML-DSA-65 key using an
- *    SLH-DSA-SHA2-128s paper backup, checked by precompile `0x786c61796572...0101`. Rotation
- *    moves the pass only. Vouchers in SigilVault stay with the key that claimed them.
+ *    SLH-DSA-SHA2-128s paper backup, checked by precompile `0x786c61796572...0101`. The old key's
+ *    vouchers follow with `SigilVault.recoverVouchers`.
  */
 contract SigilPassSBT is IERC5192 {
     enum Tier {
@@ -58,6 +58,8 @@ contract SigilPassSBT is IERC5192 {
     mapping(uint256 => bytes32) public recoveryHashOf;
     /// @notice Keys that were rotated out. They can never hold a pass again.
     mapping(bytes32 => bool) public retiredKey;
+    /// @notice The key that replaced each retired key.
+    mapping(bytes32 => bytes32) public successorOf;
     /// @notice Addresses that sent back a pass. From then on only they can put one on themselves.
     mapping(address => bool) public selfLinkOnly;
 
@@ -392,6 +394,7 @@ contract SigilPassSBT is IERC5192 {
         bytes32 oldKeyHash = passData[tokenId].mlDsaKeyHash;
         delete tokenOfKeyHash[oldKeyHash];
         retiredKey[oldKeyHash] = true;
+        successorOf[oldKeyHash] = newKeyHash;
         tokenOfKeyHash[newKeyHash] = tokenId;
         passData[tokenId].mlDsaKeyHash = newKeyHash;
         if (nextRecoveryHash != bytes32(0)) {
@@ -399,6 +402,13 @@ contract SigilPassSBT is IERC5192 {
             emit RecoveryKeySet(tokenId, nextRecoveryHash);
         }
         emit PassKeyRotated(tokenId, oldKeyHash, newKeyHash);
+    }
+
+    /// @notice The key now in use where `keyHash` once was, or `keyHash` itself if it wasn't replaced.
+    /// @dev A retired key can never hold a pass again, so these links can't form a circle.
+    function currentKey(bytes32 keyHash) external view returns (bytes32) {
+        while (successorOf[keyHash] != bytes32(0)) keyHash = successorOf[keyHash];
+        return keyHash;
     }
 
     function _passOfKey(bytes calldata mlDsaPubKey) private view returns (uint256 tokenId) {

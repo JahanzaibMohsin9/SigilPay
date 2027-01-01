@@ -14,7 +14,8 @@ import {
   solidityPacked,
   toUtf8Bytes,
 } from "ethers";
-import { SIGIL_SBT_ABI, SIGIL_VAULT_ABI, computeVoucherId } from "./contracts.js";
+import { ANY_ORDER, SIGIL_SBT_ABI, SIGIL_VAULT_ABI, computeRedeemDigest, computeVoucherId } from "./contracts.js";
+import { signMLDSA65 } from "./pq.js";
 import { DEPLOYED, XLAYER_MAINNET } from "./xlayer.js";
 import { k, t } from "./i18n.js";
 import { savedList, storage } from "./storage.js";
@@ -24,10 +25,17 @@ export const LIVE = Boolean(DEPLOYED.vaultAddress && DEPLOYED.sbtAddress);
 
 const RELAYED = new Set([
   "claimVoucher",
+  "claimAmount",
   "redeemVoucher",
   "batchRedeemVouchers",
+  "settleBills",
+  "redeemWithPass",
+  "grantSpendingPass",
+  "revokeSpendingPass",
+  "recoverVouchers",
   "mintWithProof",
   "linkWallet",
+  "setRecoveryKey",
   "rotateKeyWithSLHDSA",
 ]);
 
@@ -105,12 +113,21 @@ const REASONS = {
   TokenTransferFailed: k("The token refused the transfer."),
   NotAToken: k("There's no token at that address on X Layer."),
   TooManySponsors: k("This campaign can't take any more sponsors."),
+  CampaignNumberTaken: k("Another campaign launched at the same moment. Nothing was spent. Try again."),
+  KeyNotReplaced: k("That key hasn't been replaced, so there's nothing to move."),
+  NOTHING_PAID: k("None of these bills can be paid any more."),
   RATE_LIMITED: k("Too many requests. Wait a while and try again."),
   OUT_OF_FUNDS: k("The free relayer is out of gas money. Connect a wallet to send this yourself."),
   GAS_PRICE_HIGH: k("Gas is unusually expensive. Try again later."),
   DISABLED: k("The free relayer is off. Connect a wallet to send this yourself."),
   UPSTREAM: k("X Layer didn't answer. Try again."),
 };
+
+/** What a custom error's first four bytes mean, in words. */
+export function reasonFor(selector) {
+  const name = interfaces.vault.getError(selector)?.name ?? "";
+  return { code: name, message: REASONS[name] ? t(REASONS[name]) : t("X Layer refused it.") };
+}
 
 function revertReason(err) {
   const data = err?.data ?? err?.info?.error?.data ?? err?.error?.data;
@@ -194,6 +211,26 @@ export async function send({ contract, call, args, wallet, value = 0n, onHash })
   return { hash, receipt, gasUsed: receipt.gasUsed };
 }
 
+let version = 0;
+/**
+ * 1 for the first deployment, 2 for the one with bills in any order, partial batches and voucher
+ * recovery. Answers 1 when it can't tell, because everything version 1 does still works on version 2.
+ */
+export async function vaultVersion() {
+  if (version) return version;
+  const key = `sigilpay.version.${addresses.vault.toLowerCase()}`;
+  const saved = Number(storage.get(key));
+  if (saved > 1) return (version = saved);
+  try {
+    version = Number(await read.vault.VERSION());
+    storage.set(key, String(version));
+  } catch (err) {
+    // The first vault has no such function. Anything else is a connection problem, so ask again later.
+    if (err.code === "CALL_EXCEPTION" || err.code === "BAD_DATA") version = 1;
+  }
+  return version || 1;
+}
+
 const assetCache = new Map();
 export async function assetInfo(asset) {
   if (asset === ZeroAddress) return { symbol: "OKB", decimals: 18 };
@@ -266,6 +303,7 @@ export async function loadCampaign(campaignId) {
     frozen: c.frozen,
     refunded: c.refunded,
     isPrivate: c.merkleRoot !== ZeroHash,
+    merkleRoot: c.merkleRoot,
     needsCode: c.accessCodeHash !== ZeroHash,
     guardianNonce: c.guardianNonce,
     mlDsaGuardians: [...c.mlDsaGuardians],
@@ -288,6 +326,55 @@ export async function loadVoucher(campaignId, fingerprint) {
   const v = await read.vault.vouchers(voucherId);
   return { voucherId, balance: v.balance, nonce: v.nonce, active: v.active && !v.cancelled, owner: v.owner };
 }
+
+/** How many of the newest campaigns to look through for a key's vouchers. */
+const LOOK_BACK = 400;
+
+/** Every open voucher a key holds, newest campaign first, each with its campaign. */
+export async function loadVouchersOf(fingerprint) {
+  const last = Number(await read.vault.nextCampaignId()) - 1;
+  const first = Math.max(1, last - LOOK_BACK + 1);
+  if (last < 1) return [];
+  let held;
+  if ((await vaultVersion()) >= 2) {
+    held = (await read.vault.vouchersOfKey(fingerprint, first, last - first + 1)).map((v, i) => ({
+      campaignId: first + i,
+      voucherId: computeVoucherId(first + i, fingerprint),
+      balance: v.balance,
+      nonce: v.nonce,
+      active: v.active,
+    }));
+  } else {
+    const ids = Array.from({ length: Math.min(40, last) }, (_, i) => last - i);
+    held = await Promise.all(ids.map(async (id) => ({ campaignId: id, ...(await loadVoucher(id, fingerprint)) })));
+  }
+  const open = held.filter((v) => v.active).sort((a, b) => b.campaignId - a.campaignId);
+  return Promise.all(open.map(async (v) => ({ ...v, campaign: await loadCampaign(v.campaignId) })));
+}
+
+/** Whether the vault has paid this bill. Version 1 counted bill numbers across all vouchers. */
+export async function billPaid(voucherId, billId) {
+  return (await vaultVersion()) >= 2
+    ? read.vault["billSettled(bytes32,bytes32)"](voucherId, billId)
+    : read.vault["billSettled(bytes32)"](billId);
+}
+
+/** Signs a bill with this browser's key. The result is what the vault, the relayer and a till expect. */
+export function signBill(identity, { campaignId, merchant, amount, billId, nonce, deadline, vaultAddress = DEPLOYED.vaultAddress }) {
+  const bill = {
+    voucherId: computeVoucherId(campaignId, identity.fingerprint),
+    merchant,
+    amount: BigInt(amount),
+    billId,
+    nonce,
+    deadline,
+  };
+  const digest = computeRedeemDigest({ vaultAddress, ...bill });
+  return { ...bill, digest, mlDsaPubKey: identity.publicKeyHex, mlDsaSig: signMLDSA65(digest, identity.secretKey).signatureHex };
+}
+
+/** The nonce to sign a new bill with, where `waiting` bills are signed but not settled yet. */
+export const nextNonce = (vault, voucher, waiting = 0) => (vault >= 2 ? ANY_ORDER : Number(voucher.nonce) + waiting);
 
 // These match the names the contract draws on the card, so they stay in English.
 export const TIERS = ["Citizen", "Verified merchant", "Guardian"];

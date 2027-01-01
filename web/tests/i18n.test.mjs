@@ -10,7 +10,7 @@ const files = ["App.jsx", ...["components", "lib"].flatMap((d) => readdirSync(ne
 );
 
 /** Text that is the same in every language. */
-const SAME = new Set(["SigilPay", "EN", "中文", "Telegram", "OKB", "USDT", "USDG", "切换到中文", "Switch to English", "X Layer"]);
+const SAME = new Set(["SigilPay", "EN", "中文", "Telegram", "OKB", "USDT", "USDG", "https://", "SIGIL-…", "SIGILPAY-APPROVAL.…", "切换到中文", "Switch to English", "X Layer"]);
 const VISIBLE_PROPS = new Set(["label", "title", "hint", "error", "alt", "aria-label", "failTitle", "sigilLabel", "kind", "placeholder"]);
 const hasWords = (text) => /[A-Za-z]{2}/.test(text) && !/^0x/.test(text) && !SAME.has(text);
 
